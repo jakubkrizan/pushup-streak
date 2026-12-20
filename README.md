@@ -1,4 +1,4 @@
-# Push-up Streak
+# One More
 
 A small private site for you and your friends. Everyone posts one push-up video a day. A pose-detection network counts the reps, and each person gets a daily streak that grows: day 1 needs 1 push-up, day 2 needs 2, day 3 needs 3.
 

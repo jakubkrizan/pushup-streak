@@ -1,4 +1,4 @@
-// Push-up Streak server. Zero dependencies: node:http + node:sqlite (Node 22+).
+// One More server. Zero dependencies: node:http + node:sqlite (Node 22+).
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -310,7 +310,7 @@ enforceStorage();
 
 server.listen(PORT, '0.0.0.0', () => {
   const lan = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
-  console.log(`\nPush-up Streak running`);
+  console.log(`\nOne More running`);
   console.log(`  this PC:        http://localhost:${PORT}`);
   if (lan) console.log(`  same Wi-Fi:     http://${lan}:${PORT}`);
   console.log(userCount() === 0 ? '  First sign-up creates the owner account. Everyone else joins by invite link.\n' : '');

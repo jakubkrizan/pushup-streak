@@ -88,10 +88,10 @@ async function showAuth() {
     inviteToken ? null : h('p', { class: 'mute', style: 'margin-top:12px' }, 'Sign-up is by invite link from a friend.'));
 
   app.replaceChildren(h('div', { class: 'landing' },
-    h('div', { class: 'lnav' }, h('div', { class: 'brand' }, ic('fitness_center'), 'Push-up Streak'),
+    h('div', { class: 'lnav' }, h('div', { class: 'brand' }, ic('fitness_center'), 'One More'),
       h('div', { class: 'row' }, themeButton(), h('a', { class: 'btn', href: '#join', style: 'min-height:38px;padding:7px 16px;font-size:15px' }, inviteToken ? 'Join' : 'Log in'))),
     h('section', { class: 'hero' },
-      h('h1', {}, 'A daily push-up habit you keep with friends.'),
+      h('h1', {}, 'One more push-up than yesterday. With friends.'),
       h('p', { class: 'lead' }, 'Day 1 is one push-up, day 2 is two. Film your set, the app counts the reps, and your friends see whether you showed up.'),
       h('a', { class: 'btn cta', href: '#join' }, inviteToken ? 'Join your friend' : 'Start your streak', ic('arrow_forward'))),
     authCard,
@@ -123,7 +123,7 @@ async function showAuth() {
 
     h('div', { class: 'final' }, h('h2', {}, 'Ready for day 1?'), h('p', { class: 'lead', style: 'margin-top:6px' }, 'It takes one push-up to start.'),
       h('a', { class: 'btn cta', href: '#join' }, 'Create your account', ic('arrow_forward'))),
-    h('footer', { class: 'foot' }, 'Push-up Streak · ', h('a', { href: 'https://github.com/jakubkrizan/pushup-streak', target: '_blank', rel: 'noopener' }, 'Source on GitHub'), ' · Pose detection by MediaPipe')));
+    h('footer', { class: 'foot' }, 'One More · ', h('a', { href: 'https://github.com/jakubkrizan/pushup-streak', target: '_blank', rel: 'noopener' }, 'Source on GitHub'), ' · Pose detection by MediaPipe')));
   setMode(mode);
 }
 
@@ -149,7 +149,7 @@ async function refresh(first) {
 
 function renderShell() {
   app.replaceChildren(
-    h('header', { class: 'top' }, h('div', { class: 'brand' }, ic('fitness_center'), 'Push-up Streak'),
+    h('header', { class: 'top' }, h('div', { class: 'brand' }, ic('fitness_center'), 'One More'),
       h('div', { class: 'row' }, h('span', { class: 'mute' }, state.me), themeButton(),
         h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
     h('div', { id: 'today' }),

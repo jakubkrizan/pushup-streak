@@ -1,4 +1,4 @@
-// Push-up Streak on Cloudflare: Worker + D1 (database) + KV (videos) + static assets (public/).
+// One More on Cloudflare: Worker + D1 (database) + KV (videos) + static assets (public/).
 // Everything here is on Cloudflare's free plan: no payment method is ever needed.
 // Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
 import { computeStreak } from '../streak.js';
