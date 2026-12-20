@@ -3,7 +3,7 @@
 // Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
 import { computeStreak } from '../streak.js';
 import { planRetention, canStore } from '../retention.js';
-import { EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward } from '../rewards.js';
+import { dayOffPrice, EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward } from '../rewards.js';
 import { rollPrize, PRIZES, TITLES, TITLE_DUPLICATE_GEMS, PASS_EXCESS_GEMS, CHEST_COST, PASS_GEMS, MAX_PASSES } from '../rewards.js';
 import { ACHIEVEMENTS } from '../achievements.js';
 
@@ -178,6 +178,7 @@ async function settle(db, env, userId, day) {
 }
 
 // ---------- friend review ----------
+const restsLast7 = async (db, userId, today) => (await first(db, 'SELECT COUNT(*) c FROM rests WHERE user_id=? AND day>?', userId, new Date(Date.parse(today + 'T00:00:00Z') - 7 * 864e5).toISOString().slice(0, 10))).c;
 const REVIEW_REASONS = { dare: 'Did not do the dare', knees: 'Knees on the floor', depth: 'Not low enough', body: 'Body not straight', count: 'Fewer reps than the app counted', cut: 'Video is cut or sped up', other: 'Something else' };
 // a friend has 24 h to look. If the app was confident and nobody did, it counts. A removed video cannot be reviewed, so it counts too.
 async function sweepReviews(db, env) {
@@ -300,7 +301,7 @@ export default {
         const dareRow = (d) => ({ id: d.id, kind: d.kind, extra: d.extra, text: d.kind === 'extra' ? `${d.extra} more push-ups` : CHALLENGES.find((c) => c.id === d.challenge)?.text, cost: d.cost, status: d.status, reward: dareReward(d.cost), other: d.other });
         const incoming = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.from_id WHERE d.to_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
         const sent = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.to_id WHERE d.from_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
-        return json({ me: user.name, dares: { incoming, sent }, shop: { extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+        return json({ me: user.name, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
       }
 
       if (m === 'POST' && p === '/api/videos') {
@@ -355,6 +356,22 @@ export default {
           return json({ ok: true, status: 'rejected' });
         }
         return fail(400, 'Choose approve or reject.');
+      }
+
+      // gem shop: buy a day off. Same effect as a rest pass for today, but it costs a lot of gems.
+      if (m === 'POST' && p === '/api/dayoff') {
+        const day = (await req.json().catch(() => ({}))).day;
+        if (!DAY_RE.test(day || '') || Math.abs(dayToNum(day) - dayToNum(new Date().toISOString().slice(0, 10))) > 1) return fail(400, 'Bad date.');
+        const st = await streakFor(db, user.id, day);
+        if (st.restedToday) return fail(400, 'Today is already a rest day.');
+        if (st.doneToday) return fail(400, 'You already finished today, no day off needed.');
+        if (st.streak < 1) return fail(400, 'There is no streak to protect yet.');
+        const price = dayOffPrice(await restsLast7(db, user.id, day));
+        await walletOf(db, user.id, env);
+        const paid = await run(db, 'UPDATE wallet SET gems=gems-? WHERE user_id=? AND gems>=?', price, user.id, price);
+        if (!paid.meta.changes) return fail(400, `A day off costs ${price} gems right now.`);
+        await run(db, 'INSERT INTO rests(user_id, day) VALUES(?,?)', user.id, day);
+        return json({ ok: true, price, wallet: await walletOf(db, user.id, env), streak: await streakFor(db, user.id, day) });
       }
 
       // gem shop: dare a friend with extra push-ups, or with something to do on video

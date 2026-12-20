@@ -45,3 +45,9 @@ export const CHALLENGES = [
 ];
 // someone who finishes a dare earns half of its price in gems
 export const dareReward = (cost) => Math.floor(cost / 2);
+
+// A day off bought straight from the shop: no push-ups today, streak kept. It is deliberately expensive,
+// and every day off in the last 7 days (bought or from a pass) makes the next one cost more.
+export const DAY_OFF_BASE = 100;
+export const DAY_OFF_STEP = 50;
+export const dayOffPrice = (restsLast7Days) => DAY_OFF_BASE + DAY_OFF_STEP * restsLast7Days;

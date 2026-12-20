@@ -44,6 +44,7 @@ Every push to your GitHub repo redeploys the app automatically.
 
 - **More push-ups:** +5 (10 gems), +10 (25), +25 (70), +50 (150), +100 (350). It raises that friend's target for today only, up to 100 extra a day.
 - **Video dares** (5 to 30 gems): say who dared you, wide grip, slow reps, pause at the bottom, diamond push-ups, feet up. The reviewer sees the dare and can send the video back if it was not done.
+- **A day off** (for yourself): skip today's push-ups and keep the streak. It costs 100 gems, and each day off in the last 7 days adds 50 gems to the next one.
 - Dares only work on a friend who has not finished today and is not resting. A rest pass is the way out.
 - Whoever finishes a dare earns half its price in gems.
 - More chest prizes: **3 keys** (5%) and collectible **titles** (7%) shown next to your name. A title you already own pays gems.

@@ -117,7 +117,7 @@ async function showAuth() {
     h('div', { class: 'facts' },
       fact('lock', 'Friends only', 'Videos are visible to you and the friends you invite. Sign-up is by invite link.'),
       fact('how_to_reg', 'Friends check each other', 'The app counts, but a friend has to review your video before it counts. Knees on the floor? They send it back.'),
-      fact('redeem', 'Dare your friends', 'Spend gems to add push-ups to a friend\'s day, or to make them do a harder style on video.'),
+      fact('redeem', 'Gem shop', 'Spend gems to dare a friend with extra push-ups or a harder style on video, or to buy yourself a day off.'),
       fact('3d_rotation', 'Any camera angle', 'The count uses the 3D angle of your elbows, so the side or a slight angle both work.'),
       fact('code', 'Open source', 'No ads, no subscription. Run your own copy if you like.')),
 
@@ -156,7 +156,7 @@ function renderShell() {
     h('div', { id: 'wallet', class: 'wallet' }),
     h('div', { id: 'review' }),
     h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }), h('div', { id: 'achmore' }),
-    h('div', { class: 'row between', style: 'margin-top:44px' }, h('h2', { style: 'margin:0' }, 'You and your friends'), h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: openShop }, ic('redeem', 'sm'), 'Dare'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite'))),
+    h('div', { class: 'row between', style: 'margin-top:44px' }, h('h2', { style: 'margin:0' }, 'You and your friends'), h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: openShop }, ic('redeem', 'sm'), 'Shop'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite'))),
     h('div', { id: 'invite' }),
     h('div', { id: 'crew', class: 'list' }),
     h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' }),
@@ -198,7 +198,7 @@ function renderToday() {
   if (!done && !rested && me.streak > 0) {
     actions.push(w.passes > 0
       ? h('button', { class: 'ghost', onclick: useRest }, ic('bedtime', 'sm'), `Sick day: use a rest pass (${w.passes})`)
-      : h('button', { class: 'ghost', onclick: openVault }, ic('bedtime', 'sm'), 'No rest pass yet'));
+      : h('button', { class: 'ghost', onclick: openShop }, ic('bedtime', 'sm'), `Skip today: ${state.shop.dayOff.price} gems`));
   }
   const notes = [];
   if (me.pendingToday) notes.push(`${me.pendingToday} push-up${me.pendingToday === 1 ? ' is' : 's are'} waiting for a friend to review. They count once a friend accepts.`);
@@ -291,13 +291,20 @@ function reviewCard(v) {
 // ---------- gem shop: dare a friend ----------
 async function openShop() {
   const friends = state.crew.filter((c) => c.name !== state.me);
-  if (!friends.length) return toast('Invite a friend first, then you can dare them.', 'person_add');
-  let target = friends[0].name;
+  let target = friends[0]?.name;
   const body = h('div');
   const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && veil.remove() });
   const paint = () => {
-    const t = state.crew.find((c) => c.name === target);
+    const t = state.crew.find((c) => c.name === target) || {};
     const gems = state.wallet.gems;
+    const me = state.crew.find((c) => c.name === state.me) || {};
+    const canSkip = me.streak > 0 && !me.doneToday && !me.restedToday;
+    const price = state.shop.dayOff.price;
+    const skip = async () => {
+      if (!confirm(`Skip today's push-ups for ${price} gems? Your streak stays alive and tomorrow's target does not go up.`)) return;
+      try { await post('/api/dayoff', { day: localDay() }); toast('Day off bought. Your streak is safe.', 'bedtime'); await refresh(); paint(); }
+      catch (e) { toast(e.message, 'error'); }
+    };
     const blocked = t.doneToday ? `${t.name} already finished today.` : t.restedToday ? `${t.name} is resting today.` : null;
     const buy = async (payload, label) => {
       if (!confirm(`${label} for ${payload.cost} gems? ${t.name} earns ${Math.floor(payload.cost / 2)} gems if they finish it.`)) return;
@@ -305,6 +312,8 @@ async function openShop() {
       catch (e) { toast(e.message, 'error'); }
     };
     const opt = (label, sub, cost, req) => h('button', { class: 'opt', disabled: !!blocked || gems < cost, onclick: () => buy({ cost, req }, label) }, h('div', {}, h('div', { class: 'nm' }, label), sub ? h('div', { class: 'sub' }, sub) : null), h('span', { class: 'price' }, ic('diamond', 'sm fill'), cost));
+    const offBtn = h('button', { class: 'opt', disabled: !canSkip || gems < price, onclick: skip }, h('div', {}, h('div', { class: 'nm' }, 'A day off: skip today'), h('div', { class: 'sub' }, canSkip ? 'No push-ups today, your streak stays. Gets pricier the more days off you take in a week.' : me.doneToday ? 'You already finished today.' : me.restedToday ? 'Today is already a rest day.' : 'You need a streak to protect.')), h('span', { class: 'price' }, ic('diamond', 'sm fill'), price));
+    if (!friends.length) return body.replaceChildren(h('h3', { style: 'margin:16px 0 6px' }, 'For you'), h('div', { class: 'optlist' }, offBtn), h('div', { class: 'mute', style: 'margin-top:14px' }, `You have ${gems} gems. Invite a friend to unlock dares.`));
     body.replaceChildren(...[
       h('div', { class: 'mute' }, 'Pick a friend, then spend gems on a dare.'),
       h('div', { class: 'friendpick' }, ...friends.map((f) => h('button', { class: f.name === target ? '' : 'plain', onclick: () => { target = f.name; paint(); } }, f.name))),
@@ -313,9 +322,10 @@ async function openShop() {
       h('div', { class: 'optlist' }, ...state.shop.extras.map((e) => opt(`${e.n} more push-ups`, `${t.name} needs ${t.todayTarget + e.n} today instead of ${t.todayTarget}`, e.cost, { kind: 'extra', n: e.n }))),
       h('h3', { style: 'margin:16px 0 6px' }, 'Make them do it on video'),
       h('div', { class: 'optlist' }, ...state.shop.challenges.map((c) => opt(c.text, 'Their reviewer checks it in the video', c.cost, { kind: 'challenge', id: c.id }))),
+      h('h3', { style: 'margin:16px 0 6px' }, 'For you'), h('div', { class: 'optlist' }, offBtn),
       h('div', { class: 'mute', style: 'margin-top:14px' }, `You have ${gems} gems. Dares only last for today. If your friend finishes, they earn half the price back. A rest pass is their way out.`)].filter(Boolean));
   };
-  veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), h('h3', {}, 'Dare a friend'), body));
+  veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), h('h3', {}, 'Gem shop'), body));
   document.body.append(veil);
   paint();
 }
