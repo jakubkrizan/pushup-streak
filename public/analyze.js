@@ -4,7 +4,9 @@ import { FilesetResolver, PoseLandmarker, DrawingUtils } from 'https://cdn.jsdel
 import { countPushups } from './counter.js';
 
 const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
-const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
+// Set window.POSE_MODEL_URL before analysing to host the model yourself (offline use, testing).
+const DEFAULT_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task';
+const modelUrl = () => globalThis.POSE_MODEL_URL || DEFAULT_MODEL;
 
 let landmarkerPromise = null;
 let lastTs = 0;
@@ -14,14 +16,17 @@ export function loadModel() {
     landmarkerPromise = (async () => {
       const fileset = await FilesetResolver.forVisionTasks(WASM);
       const make = (delegate) => PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: MODEL, delegate },
+        baseOptions: { modelAssetPath: modelUrl(), delegate },
         runningMode: 'VIDEO',
         numPoses: 1,
         minPoseDetectionConfidence: 0.4,
         minPosePresenceConfidence: 0.4,
         minTrackingConfidence: 0.4,
       });
-      try { return await make('GPU'); } catch { return await make('CPU'); }
+      // GPU is faster, but on some machines it hangs instead of failing: give it 10 s, then use CPU.
+      try {
+        return await Promise.race([make('GPU'), new Promise((_, rej) => setTimeout(() => rej(new Error('gpu timeout')), 10000))]);
+      } catch { return await make('CPU'); }
     })().catch((e) => { landmarkerPromise = null; throw e; });
   }
   return landmarkerPromise;

@@ -43,6 +43,16 @@ npm test                                       # counter on a simulated person, 
 PORT=3055 node server.js &  node test/api.test.mjs   # accounts, invites, friends, streaks (fresh data dir)
 ```
 
+### Results on real videos (3 free clips, so treat as a sanity check, not a benchmark)
+
+| Clip | True reps | Counted | Confidence |
+|---|---|---|---|
+| Kettlebell crush-grip push-up, single side-view take (Wikimedia Commons, CC BY-SA 4.0) | 5 | **5** | high |
+| Navy SEAL push-up tutorial, 6 camera angles with cuts and a talking head (Commons, public domain) | about 8 to 9 (my count by eye) | 7 | high (misleading) |
+| Army hand-release push-up test, wide shot with 3 people and close-ups (Commons, public domain) | about 6 (by eye) | 12 | low |
+
+What this shows: a single, clean, whole-body take counts correctly. Edited videos with cuts, close-ups that crop the body, several people in frame, or unusual variations (hand-release) do not. The app marks those as low confidence, and the pose model can also invent a skeleton in logos or graphics (one phantom rep in the Navy clip). Film your set in one take with your whole body in view.
+
 The simulation is not a real accuracy number. Open `/bench.html` to measure real videos: drop several, type the true count of each, and it reports exact and within-1 accuracy.
 
 ## Credits

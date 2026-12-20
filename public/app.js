@@ -31,6 +31,9 @@ function ago(ms) {
 }
 
 // ---------- auth screen ----------
+const step = (n, icon, title, text) => h('div', { class: 'step card' }, h('div', { class: 'ico' }, icon), h('div', { class: 'num' }, 'Step ' + n), h('h3', {}, title), h('p', {}, text));
+const feature = (icon, title, text) => h('div', { class: 'feature' }, h('div', { class: 'ico' }, icon), h('h3', {}, title), h('p', {}, text));
+
 async function showAuth() {
   let mode = inviteToken ? 'join' : 'login';
   let inviter = null;
@@ -55,12 +58,41 @@ async function showAuth() {
   };
   go.onclick = submit;
   pin.addEventListener('keydown', (e) => e.key === 'Enter' && submit());
-  app.replaceChildren(h('div', { class: 'auth' },
-    h('h1', {}, '💪 Push-up Streak'),
-    h('div', { class: 'mute' }, 'One push-up video a day. Keep the streak alive.'),
-    inviteToken ? h('div', { class: 'card', style: 'margin-top:14px' }, inviter ? `🤝 ${inviter} invited you. Sign up (or log in) and you'll be friends.` : 'This invite link is expired or was already used.') : null,
+  const authCard = h('div', { class: 'auth', id: 'join' },
+    inviteToken ? h('div', { class: 'card invite' }, inviter ? `🤝 ${inviter} invited you. Sign up (or log in) and you'll be friends.` : 'This invite link is expired or was already used.') : null,
     h('div', { class: 'tabs' }, tLogin, tJoin),
-    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, msg, go)));
+    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, msg, go),
+    inviteToken ? null : h('p', { class: 'mute', style: 'text-align:center;margin-top:12px;font-size:13px' }, 'New here? Sign-up is by invite link from a friend, or you can host your own copy: it is free and open source.'));
+  app.replaceChildren(h('div', { class: 'landing' },
+    h('section', { class: 'hero' },
+      h('div', { class: 'badge' }, 'Free · Private · Open source'),
+      h('h1', { class: 'hero-title' }, 'One more push-up than yesterday.', h('br'), h('span', { class: 'accent' }, 'Do it with your friends.')),
+      h('p', { class: 'lead' }, 'Film your push-ups. AI counts every rep. Your crew sees your streak, and nobody wants to be the one who breaks it.'),
+      h('a', { class: 'btn cta', href: '#join' }, inviteToken ? 'Join your friend' : 'Start your streak')),
+    authCard,
+    h('section', {}, h('h2', {}, 'How it works'),
+      h('div', { class: 'steps' },
+        step('1', '🎥', 'Film a set', 'Prop your phone up, get your whole body in the frame, do your push-ups. Filming from the side works best.'),
+        step('2', '🤖', 'AI counts the reps', 'A pose-detection network tracks your elbows and body and counts each rep. No tapping, no counting out loud.'),
+        step('3', '🔥', 'Keep the streak', 'Post the video. Your friends see it, and your streak grows. Miss a day and it starts over.'))),
+    h('section', {}, h('h2', {}, 'The daily ladder'),
+      h('div', { class: 'card ladder-card' },
+        h('p', { class: 'lead', style: 'margin-top:0' }, 'Day 1 is 1 push-up. Day 2 is 2. Day 3 is 3. The target goes up by one every day, so it starts easy and gets serious.'),
+        h('div', { class: 'ladder' }, ...[1, 2, 3, 4, 5, 6, 7, 10, 14, 21, 30].map((n) => h('div', { class: 'rung' }, h('div', { class: 'bar-v', style: `height:${Math.max(8, Math.round((n / 30) * 100))}px` }), h('div', { class: 'n' }, n), h('div', { class: 'd' }, 'day ' + n)))),
+        h('p', { class: 'mute', style: 'margin-bottom:0' }, 'Day 30 is 30 push-ups. Day 100 is 100. How far can your crew go?'))),
+    h('section', {}, h('h2', {}, 'Why it sticks'),
+      h('div', { class: 'features' },
+        feature('👥', 'Accountability', 'Your friends see who posted today and who has not. Nothing motivates like a crew.'),
+        feature('🔒', 'Private by design', 'Videos are only visible to you and your invited friends. Sign-up is by invite link only.'),
+        feature('📐', 'Not tied to one camera angle', 'Counting uses the 3D angle of your elbows, not where you stand in the frame, so you can film from the side or at an angle.'),
+        feature('⚡', 'Instant feedback', 'See your rep count and a graph of every push-up before you post, on your own device.'),
+        feature('🆓', 'Free and open source', 'No ads, no subscription, no account with a big company. Run it yourself if you like.'),
+        feature('🏆', 'Friendly competition', 'A leaderboard of streaks, best runs and total push-ups for you and your friends.'))),
+    h('section', { class: 'final card' },
+      h('h2', { style: 'margin-top:0' }, 'Ready for day 1?'),
+      h('p', { class: 'lead' }, 'It takes one push-up to start. Invite a friend and see who lasts longer.'),
+      h('a', { class: 'btn cta', href: '#join' }, 'Create your account')),
+    h('footer', { class: 'foot mute' }, 'Push-up Streak · ', h('a', { href: 'https://github.com/jakubkrizan/pushup-streak', target: '_blank', rel: 'noopener' }, 'Open source on GitHub'), ' · Pose detection by MediaPipe')));
   setMode(mode);
 }
 

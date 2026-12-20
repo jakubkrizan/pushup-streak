@@ -27,6 +27,7 @@ const DEFAULTS = {
   minRepGapSec: 0.4,    // two reps can't be closer than this
   minAmpFrac: 0.5,      // drop "reps" smaller than this fraction of the median rep
   minVisibility: 0.4,
+  maxUprightRatio: 0.8, // torso steeper than this (1 = standing straight) is not a push-up position
 };
 
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
@@ -38,6 +39,23 @@ function angleAt(a, b, c) {
   if (n < 1e-9) return null;
   const d = (ux * vx + uy * vy + uz * vz) / n;
   return (Math.acos(Math.max(-1, Math.min(1, d))) * 180) / Math.PI;
+}
+
+// How vertical the torso is, 0 (lying flat) .. 1 (standing). Uses 3D world landmarks, whose
+// y axis follows the image, so this assumes the camera is roughly level. null = unknown.
+function uprightRatio(frame, minVis) {
+  const w = frame.w;
+  if (!w) return null;
+  let vx = 0, vy = 0, vz = 0, n = 0;
+  // use each side whose shoulder and hip are both visible (the far side is often hidden)
+  for (const [sh, hp] of [[LM.LS, LM.LH], [LM.RS, LM.RH]]) {
+    const v = Math.min(vis(frame.i?.[sh] ?? w[sh]), vis(frame.i?.[hp] ?? w[hp]));
+    if (v < minVis) continue;
+    vx += w[sh].x - w[hp].x; vy += w[sh].y - w[hp].y; vz += (w[sh].z || 0) - (w[hp].z || 0); n++;
+  }
+  if (!n) return null;
+  const len = Math.hypot(vx, vy, vz);
+  return len < 1e-6 ? null : Math.abs(vy) / len;
 }
 
 // Elbow angle for one frame: both arms averaged, weighted by landmark visibility.
@@ -57,10 +75,11 @@ function elbowAngle(frame, minVis) {
 }
 
 // Shoulder height (higher = body up), in torso lengths. Needs image landmarks.
-function shoulderHeights(frames, minVis) {
+function shoulderHeights(frames, minVis, maxUpright) {
   const raw = frames.map((f) => {
     const p = f.i;
     if (!p) return null;
+    if (f.w) { const up = uprightRatio(f, minVis); if (up == null || up > maxUpright) return null; }
     const ls = p[LM.LS], rs = p[LM.RS], lh = p[LM.LH], rh = p[LM.RH];
     if (Math.min(vis(ls), vis(rs)) < minVis) return null;
     const sy = (ls.y + rs.y) / 2, sx = (ls.x + rs.x) / 2;
@@ -162,13 +181,16 @@ export function countPushups(frames, options = {}) {
   const detected = frames.filter((f) => f.w || f.i).length;
   const win = Math.max(3, Math.round(o.smoothSec * o.gridFps) | 1);
 
-  const elbowRaw = frames.map((f) => (f.w || f.i ? elbowAngle(f, o.minVisibility) : null));
+  // A push-up needs the whole body in view. If we have 3D landmarks but cannot see the hips to
+  // check the torso (talking heads, close-ups), skip the frame instead of guessing.
+  const isUpright = (f) => { if (!f.w) return false; const u = uprightRatio(f, o.minVisibility); return u == null || u > o.maxUprightRatio; };
+  const elbowRaw = frames.map((f) => ((f.w || f.i) && !isUpright(f) ? elbowAngle(f, o.minVisibility) : null));
   const elbow = smooth(toGrid(frames, elbowRaw, o.gridFps, o.maxGapSec), win);
   const eRes = detectReps(elbow, o.gridFps, {
     minRange: o.minElbowRange, maxBottom: o.maxBottomAngle, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac,
   });
 
-  const heightRaw = shoulderHeights(frames, o.minVisibility);
+  const heightRaw = shoulderHeights(frames, o.minVisibility, o.maxUprightRatio);
   const height = smooth(toGrid(frames, heightRaw, o.gridFps, o.maxGapSec), win);
   const hRes = detectReps(height, o.gridFps, {
     minRange: o.minHeightRange, maxBottom: null, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac,
