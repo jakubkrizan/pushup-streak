@@ -1,4 +1,5 @@
-// Friend review. Run against a fresh local Worker started with:  --var REVIEW_AUTO_SECONDS:2
+// The app counts at once, friends can report within the window. Run against a fresh local Worker started with:
+//   --var REVIEW_AUTO_SECONDS:3
 import { readFileSync } from 'node:fs';
 const BASE = process.env.BASE || 'http://localhost:8789';
 const video = readFileSync(new URL('./sample.mp4', import.meta.url));
@@ -10,65 +11,92 @@ const call = async (u, method, path, body, raw) => {
   const sc = r.headers.get('set-cookie'); if (sc) u.cookie = sc.split(';')[0];
   return { s: r.status, b: await r.json().catch(() => ({})) };
 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const utc = (o) => new Date(Date.now() + o * 864e5).toISOString().slice(0, 10);
-const up = (u, day, count, conf) => call(u, 'POST', `/api/videos?day=${utc(day)}&count=${count}&duration=3&method=elbow&confidence=${conf}`, null, true);
+const up = (u, day, count, conf, dur = 3) => call(u, 'POST', `/api/videos?day=${utc(day)}&count=${count}&duration=${dur}&method=elbow&confidence=${conf}`, null, true);
 const state = async (u) => (await call(u, 'GET', `/api/state?today=${utc(0)}`)).b;
 const me = (st) => st.crew.find((c) => c.name === st.me);
+const media = async (u, id) => (await fetch(BASE + '/media/' + id, { headers: { cookie: u.cookie } })).status;
+const report = (u, id, extra) => call(u, 'POST', `/api/videos/${id}/report`, { watched: true, ...extra });
 
 const alice = who('Alice'), bob = who('Bob');
 await call(alice, 'POST', '/api/signup', { name: 'Alice', pin: '1234', setup: process.env.SETUP_CODE });
 
-// alone: nobody can review, so the video counts at once
+// alone: nobody can report, so it counts at once and is not stored
 let r = await up(alice, -1, 1, 'high');
 ok(r.b.status === 'approved' && r.b.keyEarned === true, 'solo video counts immediately');
+ok((await media(alice, r.b.id)) === 410, 'solo video is not stored');
 
-// become friends
 const inv = await call(alice, 'POST', '/api/invites');
 await call(bob, 'POST', '/api/signup', { name: 'Bob', pin: '1234', invite: inv.b.token });
 
-// with a friend, a video waits for review and does not count yet
+// with a friend: still counts at once, nobody has to approve
 r = await up(alice, 0, 2, 'low');
-ok(r.b.status === 'pending' && !r.b.streak.doneToday && r.b.keyEarned === false, 'with friends the video is pending: no streak, no key yet');
+ok(r.b.status === 'approved' && r.b.streak.doneToday && r.b.keyEarned === true, 'with friends it still counts at once: streak and key');
+const id1 = r.b.id;
 let st = await state(alice);
-ok(me(st).todayCount === 0 && me(st).pendingToday === 2, 'pending push-ups are shown, not counted');
-const id1 = st.feed[0].id;
-ok((await call(alice, 'POST', `/api/videos/${id1}/review`, { verdict: 'approve', watched: true })).s === 404, 'you cannot review your own video');
+ok(me(st).todayCount === 2 && me(st).pendingToday === 0, 'push-ups count, nothing is pending');
+ok(st.feed.find((v) => v.id === id1).review_reason === 'ai', 'it is marked as counted by the app');
+ok((await media(bob, id1)) === 200, 'kept for the window so a friend can watch it');
 
-// the app was unsure (low): the friend has to watch before deciding
-ok((await call(bob, 'POST', `/api/videos/${id1}/review`, { verdict: 'approve' })).s === 400, 'unsure video: approve without watching is refused');
-ok((await call(bob, 'POST', `/api/videos/${id1}/review`, { verdict: 'reject' })).s === 400, 'reject without watching is refused');
-ok((await call(bob, 'POST', `/api/videos/${id1}/review`, { verdict: 'reject', watched: true })).s === 400, 'reject without a reason is refused');
-r = await call(bob, 'POST', `/api/videos/${id1}/review`, { verdict: 'reject', watched: true, reason: 'knees', note: 'knees were down' });
-ok(r.s === 200 && r.b.status === 'rejected', 'friend rejects: knees on the floor');
-ok((await call(bob, 'POST', `/api/videos/${id1}/review`, { verdict: 'approve', watched: true })).s === 400, 'a reviewed video cannot be reviewed again');
+// reporting rules
+ok((await report(alice, id1, { reason: 'knees', note: 'knees were down the whole time' })).s === 404, 'you cannot report your own video');
+ok((await call(bob, 'POST', `/api/videos/${id1}/report`, { reason: 'knees', note: 'knees were down the whole time' })).s === 400, 'watching is required');
+ok((await report(bob, id1, { reason: 'nope', note: 'knees were down the whole time' })).s === 400, 'a valid reason category is required');
+ok((await report(bob, id1, { reason: 'knees', note: '   ' })).s === 400, 'a written reason is required');
 
+// the AI turns down empty reasons
+r = await report(bob, id1, { reason: 'other', note: 'bad bad' });
+ok(r.s === 200 && r.b.upheld === false, 'a too-short reason is turned down');
+ok((await report(bob, id1, { reason: 'other', note: 'bad bad bad bad bad bad bad bad' })).s === 400, 'one report per friend per video');
 st = await state(alice);
-const rej = st.feed.find((v) => v.id === id1);
-ok(rej.review_status === 'rejected' && rej.review_reason === 'knees' && rej.reviewer === 'Bob' && rej.review_note === 'knees were down', 'owner sees who rejected it and why');
-ok(me(st).todayCount === 0 && me(st).streak === 1, 'a rejected video never counts');
-ok(st.reviewReasons.knees === 'Knees on the floor', 'reasons are sent to the app');
+ok(me(st).todayCount === 2 && st.feed.find((v) => v.id === id1).review_status === 'approved', 'a turned-down report changes nothing');
+st = await state(bob);
+ok(st.feed.find((v) => v.id === id1).myReport?.upheld === false, 'the friend sees what happened to their report');
 
-// a confident video can be accepted with one tap
-r = await up(alice, 0, 2, 'high');
-const id2 = r.b.status === 'pending' && (await state(alice)).feed[0].id;
-r = await call(bob, 'POST', `/api/videos/${id2}/review`, { verdict: 'approve' });
-ok(r.s === 200 && r.b.owner.keyEarned === true && r.b.owner.streak.doneToday, 'one tap approve: day done, key paid to the owner');
+// a real reason against an unsure count: video rejected, streak recomputed
+r = await up(alice, 0, 3, 'low');
+r = await report(bob, r.b.id, { reason: 'knees', note: 'Her knees touch the floor in the second half of the video' });
+ok(r.b.upheld === true, 'a specific reason is accepted by the app');
 st = await state(alice);
-ok(me(st).streak === 2 && st.wallet.keys === 3 && st.wallet.gems === 5, 'streak 2, keys (2 days + Day one reward) and 5 gems (Two in a row + First friend)');
-ok(st.claimed.includes(1) && st.claimed.includes(2), 'achievements paid once');
+ok(me(st).todayCount === 2, 'the rejected video no longer counts');
+const rej = st.feed.find((v) => v.review_status === 'rejected');
+ok(rej && rej.review_reason === 'knees' && rej.reviewer === 'Bob' && rej.deleted, 'the feed shows who reported it and why; the file is gone');
 
-// nobody looked: a confident video counts after the waiting time
-r = await up(alice, 0, 1, 'high');
-ok(r.b.status === 'pending', 'third video waits');
-await new Promise((x) => setTimeout(x, 3200));
-st = await state(alice);
-const auto = st.feed.find((v) => v.id === r.b.id);
-ok(auto.review_status === 'approved' && auto.review_reason === 'auto', 'confident video auto-approves when nobody reviews in time');
+// a confident count needs a more specific reason
+const c1 = (await up(alice, 0, 8, 'high', 12)).b.id;
+r = await report(bob, c1, { reason: 'depth', note: 'not low enough really' });
+ok(r.b.upheld === false, 'confident count + vague reason: turned down');
+const c2 = (await up(alice, 0, 8, 'high', 12)).b.id;
+r = await report(bob, c2, { reason: 'count', note: 'I counted 12 in the video' });
+ok(r.b.upheld === false, 'reps claim higher than counted: turned down');
+// that is the third refusal today
+const c3 = (await up(alice, 0, 8, 'high', 12)).b.id;
+r = await report(bob, c3, { reason: 'count', note: 'I counted only 5 good ones' });
+ok(r.s === 429, 'three refused reports in a day lock reporting until tomorrow');
 
-// an unsure video never auto-approves
-r = await up(alice, 0, 1, 'low');
-await new Promise((x) => setTimeout(x, 3200));
+// the app's own measurement can back a report
+const bob2 = who('Cy'); const inv2 = await call(alice, 'POST', '/api/invites');
+await call(bob2, 'POST', '/api/signup', { name: 'Cy', pin: '1234', invite: inv2.b.token });
+const fast = (await up(alice, 0, 10, 'high', 4)).b.id;
+r = await report(bob2, fast, { reason: 'cut', note: 'looks sped up to me' });
+ok(r.b.upheld === true, 'ten push-ups in four seconds: "sped up" holds up');
+const few = (await up(alice, 0, 8, 'high', 12)).b.id;
+r = await report(bob2, few, { reason: 'count', note: 'I counted only 5 good ones' });
+ok(r.b.upheld === true, '"I counted 5" against 8 holds up');
+
+// the window closes: the file goes and reports stop
+await sleep(4500);
 st = await state(alice);
-ok(st.feed.find((v) => v.id === r.b.id).review_status === 'pending', 'unsure video keeps waiting for a human');
+const kept = st.feed.find((v) => v.id === id1);
+ok(kept.review_reason === 'ai-final' && kept.deleted, 'after the window the cloud copy is deleted');
+r = await report(bob, id1, { reason: 'knees', note: 'Knees were on the floor at the start' });
+ok(r.s === 400, 'cannot report after the window');
+// renaming: once a day, names stay unique
+r = await call(bob, "POST", "/api/rename", { name: "Bobby" });
+ok(r.s === 200 && (await state(bob)).me === "Bobby", "you can rename yourself");
+ok((await call(bob, "POST", "/api/rename", { name: "Bob2" })).s === 429, "only once a day");
+ok((await call(alice, "POST", "/api/rename", { name: "Bobby" })).s === 409, "a taken name is refused");
+ok((await state(alice)).feed.some((v) => v.reviewer === "Bobby"), "old reports show the new name");
 console.log(`review api test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

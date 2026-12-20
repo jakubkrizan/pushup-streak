@@ -1,4 +1,4 @@
-// Run against a fresh local Worker started with: --var DELETE_AFTER_REVIEW:0   (default chest cost: 1 key)
+// Run against a fresh local Worker started with: --var DELETE_AFTER_REVIEW:0 --var REVIEW_AUTO_SECONDS:3   (default chest cost: 1 key)
 import { readFileSync } from 'node:fs';
 const BASE = process.env.BASE || 'http://localhost:8787';
 const video = readFileSync(new URL('./sample.mp4', import.meta.url));
@@ -10,6 +10,7 @@ const call = async (u, method, path, body, raw) => {
   const sc = r.headers.get('set-cookie'); if (sc) u.cookie = sc.split(';')[0];
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const utc = (off) => new Date(Date.now() + off * 864e5).toISOString().slice(0, 10);
 const today = utc(0);
 const state = async (u) => (await call(u, 'GET', `/api/state?today=${today}`)).body;
@@ -74,28 +75,30 @@ ok((await up(A, q.reps, 'bogus:quest')).status === 400, 'a made-up quest is refu
 
 const gemsBefore = (await state(A)).wallet.gems;
 let r = await up(A, q.reps, q.id);
-ok(r.status === 200 && r.body.status === 'pending', 'quest video waits for a friend');
-ok((await state(A)).wallet.gems === gemsBefore, 'no gems before it is accepted');
-let queue = (await state(B)).feed.filter((v) => v.review_status === 'pending');
-ok(queue.length === 1 && queue[0].quest && queue[0].quest.reps === q.reps, 'the reviewer sees the quest on the video');
-ok((await call(B, 'POST', `/api/videos/${queue[0].id}/review`, { verdict: 'approve' })).status === 200, 'Bo accepts');
+ok(r.status === 200 && r.body.status === 'approved', 'the quest video counts at once, no friend needs to approve');
+ok((await state(A)).wallet.gems === gemsBefore, 'gems wait until the report window closes');
+let seen = (await state(B)).feed.find((v) => v.id === r.body.id);
+ok(seen.quest && seen.quest.reps === q.reps, 'friends see the quest on the video');
+await sleep(4500);
 st = await state(A);
-ok(st.wallet.gems >= gemsBefore + q.gems, `accepted quest pays at least ${q.gems} gems (plus the First quest achievement)`);
+ok(st.wallet.gems >= gemsBefore + q.gems, `the quest pays at least ${q.gems} gems once the window closed (plus the First quest achievement)`);
 ok(st.quests.today[0].done === 1 && st.claimed.includes(3001), 'quest counted, First quest achievement');
 
-// a rejected quest video pays nothing
+// a reported quest video that the app agrees with pays nothing
 r = await up(A, q.reps, q.id);
 const g1 = (await state(A)).wallet.gems;
-const bad = await call(B, 'POST', `/api/videos/${r.body.id}/review`, { verdict: 'reject', watched: true, reason: 'quest' });
-ok(bad.status === 200 && (await state(A)).wallet.gems === g1, 'rejected quest (reason: wrong style) pays nothing');
+const bad = await call(B, 'POST', `/api/videos/${r.body.id}/report`, { watched: true, reason: 'quest', note: 'This was normal push-ups, not the style the quest asks for' });
+ok(bad.status === 200 && bad.body.upheld === true, 'a report that the app agrees with (wrong style) is upheld');
+await sleep(4500);
+ok((await state(A)).wallet.gems === g1, 'the rejected quest pays nothing');
 
 // grind: as many as you like, up to the daily cap
 let paid = 1;
 for (let i = 0; i < 14; i++) {
   const u = await up(A, q.reps, q.id);
   if (u.status !== 200) break;
-  await call(B, 'POST', `/api/videos/${u.body.id}/review`, { verdict: 'approve' });
 }
+await sleep(4500);
 st = await state(A);
 paid = st.quests.today.reduce((t, x) => t + x.done, 0);
 ok(paid === 12 && st.quests.paidToday === 12 && st.quests.cap === 12, 'paid quests stop at the daily cap (12)');

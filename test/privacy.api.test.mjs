@@ -25,24 +25,19 @@ let st = await state(alice);
 ok(st.crew[0].todayCount === 3, 'the count stays even though the file is gone');
 ok(st.feed[0].deleted === true || st.feed[0].deleted === 1, 'feed shows it as removed');
 
-// with a friend: stored for the review, deleted afterwards
+// with a friend: counted at once, kept for the report window, deleted afterwards (run with --var REVIEW_AUTO_SECONDS:3)
 const inv = await call(alice, 'POST', '/api/invites');
 await call(bob, 'POST', '/api/signup', { name: 'Bob', pin: '1234', invite: inv.b.token });
 r = await up(bob);
-ok(r.b.status === 'pending' && (await media(alice, r.b.id)) === 200, 'with friends the video is kept so a friend can watch it');
+ok(r.b.status === 'approved' && (await media(alice, r.b.id)) === 200, 'with friends it counts at once and is kept so a friend can watch it');
 const id1 = r.b.id;
-ok((await call(alice, 'POST', `/api/videos/${id1}/review`, { verdict: 'approve' })).s === 200, 'friend accepts');
-ok((await media(alice, id1)) === 410, 'cloud copy deleted after the review (accepted)');
 r = await up(bob); const id2 = r.b.id;
-ok((await call(alice, 'POST', `/api/videos/${id2}/review`, { verdict: 'reject', watched: true, reason: 'knees' })).s === 200, 'friend sends one back');
-ok((await media(bob, id2)) === 410, 'cloud copy deleted after the review (sent back)');
+const rp = await call(alice, 'POST', `/api/videos/${id2}/report`, { watched: true, reason: 'knees', note: 'Knees were on the floor for the whole second half of the clip' });
+ok(rp.b.upheld === true && (await media(bob, id2)) === 410, 'a report the app agrees with removes the cloud copy');
+await sleep(4500);
 st = await state(bob);
-ok(st.crew.find((c) => c.name === 'Bob').todayCount === 3, 'only the accepted video counts');
-
-// at most 5 videos waiting at once
-for (let i = 0; i < 5; i++) await up(bob);
-r = await up(bob);
-ok(r.s === 429, 'a sixth video waiting for review is refused');
+ok((await media(alice, id1)) === 410, 'cloud copy deleted when the report window closes');
+ok(st.crew.find((c) => c.name === 'Bob').todayCount === 3, 'only the video that stood counts');
 
 // public sign-up needs the human check
 const anon = who();

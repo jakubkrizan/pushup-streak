@@ -44,15 +44,19 @@ Every day there are three quests, the same for everyone: one easy, one medium, o
 
 Make as many groups as you like (up to 8 each, 20 people per group): gym mates, work, family. Invite from inside a group and the new person is friends with everyone in it. The list of friends and the feed can be filtered per group. Leaving a group keeps the friendships. The friend list is still what decides who sees what.
 
-## Friends check each other's push-ups
+## The app counts, friends can report
 
-- When you have friends, a friend has to review your video before it counts. Alone, nobody can, so it counts at once.
-- **The app is confident:** the friend can accept with one tap (or watch it and send it back).
-- **The app is not sure:** the friend has to watch the video before they can accept or send it back.
-- To send a video back they pick a reason: knees on the floor, not low enough, body not straight, fewer reps than counted, cut or sped up, or did not do the dare. A rejected video never counts.
-- Reviewers see the rules: straight body, knees off the floor, elbows about 90 degrees, arms straight at the top.
-- If nobody looks within 24 hours and the app was confident, it counts automatically. An unsure video waits for a human.
-- The owner can switch review off with the variable `REQUIRE_REVIEW=0`.
+- Nobody has to approve your video. The app counts it and it counts at once.
+- For 24 hours a friend can watch the video and report it. They have to say why: a reason is always required (knees on the floor, not low enough, body not straight, fewer reps than counted, cut or sped up, did not do the dare or quest, or something else, in their own words).
+- The app then checks the reason. It must be a real, specific sentence, and it must agree with what the counter measured (for example "I counted 7" against a count of 12 holds up, "I counted 15" does not). The more sure the counter was, the more specific the friend has to be. If the reason holds up, the video is rejected and no longer counts. If not, it stays, and the friend is told why.
+- A friend whose reports are turned down three times in a day has to wait until tomorrow. Each friend can report a video once.
+- Gems for quests and video dares are paid when the 24 hours are over, so a rejected video never pays. A key already earned for the day is kept.
+- The check is rule-based, not a language model: it cannot see the video itself. It is a free, built-in judge you can swap for a stronger one later.
+- Alone, nobody can report, so the video counts and is not stored in the cloud.
+
+## Changing your name
+
+Tap your name at the top to change it. You can do it once every 24 hours, and names stay unique.
 
 ## Gem shop: dare a friend
 

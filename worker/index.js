@@ -6,6 +6,7 @@ import { planRetention, canStore } from '../retention.js';
 import { dayOffPrice, EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward, questsFor, QUEST_CAP_PER_DAY } from '../rewards.js';
 import { rollPrize, PRIZES, TITLES, TITLE_DUPLICATE_GEMS, PASS_EXCESS_GEMS, CHEST_COST, PASS_GEMS, MAX_PASSES } from '../rewards.js';
 import { ACHIEVEMENTS, ACH_UNIT } from '../achievements.js';
+import { judgeReport } from '../judge.js';
 
 const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; the browser shrinks bigger videos before upload
 const SESSION_DAYS = 90;
@@ -18,6 +19,7 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
 
 const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS reports (video_id INTEGER NOT NULL, user_id INTEGER NOT NULL, reason TEXT, note TEXT, upheld INTEGER NOT NULL, why TEXT, created INTEGER NOT NULL, PRIMARY KEY(video_id, user_id))`,
   `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT, duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0, delete_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0, review_status TEXT NOT NULL DEFAULT 'approved', reviewer_id INTEGER, review_reason TEXT, review_note TEXT, reviewed_at INTEGER)`,
@@ -41,6 +43,7 @@ const SCHEMA = [
 ];
 // columns added after the first release: an existing database gets them here (a duplicate-column error just means it is already there)
 const MIGRATE = [
+  `ALTER TABLE users ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE videos ADD COLUMN review_status TEXT NOT NULL DEFAULT 'approved'`,
   `ALTER TABLE videos ADD COLUMN reviewer_id INTEGER`,
   `ALTER TABLE videos ADD COLUMN review_reason TEXT`,
@@ -267,7 +270,8 @@ async function completeVideoDares(db, env, videoId) {
 async function settle(db, env, userId, day) {
   const streak = await streakFor(db, userId, day);
   const keyEarned = streak.doneToday ? await payKey(db, userId, day) : false;
-  if (streak.doneToday) await completeExtras(db, env, userId, day);
+  // extra-push-up dares pay gems only once no video of that day can be reported any more
+  if (streak.doneToday && !(await first(db, "SELECT 1 FROM videos WHERE user_id=? AND day=? AND review_status='approved' AND review_reason='ai'", userId, day))) await completeExtras(db, env, userId, day);
   return { streak, keyEarned, unlocked: await grantAchievements(db, env, userId, streak.best) };
 }
 
@@ -280,6 +284,13 @@ async function sweepReviews(db, env) {
   const rows = await all(db, "SELECT id, user_id, day FROM videos WHERE review_status='pending' AND (deleted=1 OR (confidence='high' AND created<?))", limit);
   for (const v of rows) {
     await run(db, "UPDATE videos SET review_status='approved', review_reason='auto', reviewed_at=? WHERE id=? AND review_status='pending'", Date.now(), v.id);
+    await completeVideoDares(db, env, v.id);
+    await dropFile(db, env, v.id);
+    await settle(db, env, v.user_id, v.day);
+  }
+  // the report window is over: gems for quests and dares are paid and the cloud copy goes
+  for (const v of await all(db, "SELECT id, user_id, day FROM videos WHERE review_status='approved' AND review_reason='ai' AND created<?", limit)) {
+    await run(db, "UPDATE videos SET review_reason='ai-final' WHERE id=? AND review_reason='ai'", v.id);
     await completeVideoDares(db, env, v.id);
     await dropFile(db, env, v.id);
     await settle(db, env, v.user_id, v.day);
@@ -436,6 +447,19 @@ export default {
       }
 
       if (m === 'GET' && p === '/api/me') return json({ name: user.name });
+      // change your name, once every 24 hours
+      if (m === 'POST' && p === '/api/rename') {
+        const name = String((await req.json().catch(() => ({}))).name || '').trim();
+        if (!/^[\w .-]{2,20}$/.test(name)) return fail(400, 'Name: 2-20 letters, numbers or spaces.');
+        const row = await first(db, 'SELECT renamed FROM users WHERE id=?', user.id);
+        const left = row.renamed + 864e5 - Date.now();
+        if (left > 0) return fail(429, `You can change your name once a day. Try again in ${Math.ceil(left / 36e5)} hours.`);
+        if (name.toLowerCase() === user.name.toLowerCase() && name !== user.name) { /* just a change of capitals */ }
+        else if (await first(db, 'SELECT 1 FROM users WHERE name=? AND id<>?', name, user.id)) return fail(409, 'That name is taken.');
+        if (name === user.name) return fail(400, 'That is already your name.');
+        await run(db, 'UPDATE users SET name=?, renamed=? WHERE id=?', name, Date.now(), user.id);
+        return json({ ok: true, name });
+      }
 
       if (m === 'GET' && p === '/api/state') {
         const today = url.searchParams.get('today');
@@ -452,6 +476,8 @@ export default {
           WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
         const fids = feed.map((v) => v.id);
         const carried = fids.length ? await all(db, `SELECT d.video_id, d.challenge, d.status, u.name AS from_name FROM dares d JOIN users u ON u.id=d.from_id WHERE d.kind='challenge' AND d.video_id IN (${fids.map(() => '?').join(',')})`, ...fids) : [];
+        const mine = fids.length ? await all(db, `SELECT video_id, upheld, why FROM reports WHERE user_id=? AND video_id IN (${fids.map(() => '?').join(',')})`, user.id, ...fids) : [];
+        for (const v of feed) { const r = mine.find((x) => x.video_id === v.id); v.myReport = r ? { upheld: !!r.upheld, why: r.why } : null; }
         for (const v of feed) { const q = v.quest && questsFor(v.day).find((x) => x.id === v.quest); v.quest = q ? { name: q.name, text: q.text, reps: q.reps, gems: q.gems } : null; }
         for (const v of feed) v.dares = carried.filter((d) => d.video_id === v.id).map((d) => ({ from: d.from_name, text: CHALLENGES.find((c) => c.id === d.challenge)?.text || d.challenge, status: d.status }));
         const dareRow = (d) => ({ id: d.id, kind: d.kind, extra: d.extra, text: d.kind === 'extra' ? `${d.extra} more push-ups` : CHALLENGES.find((c) => c.id === d.challenge)?.text, cost: d.cost, status: d.status, reward: dareReward(d.cost), other: d.other });
@@ -485,8 +511,6 @@ export default {
           if (count < quest.reps) return fail(400, `This quest needs at least ${quest.reps} push-ups in the video.`);
           if (env.REQUIRE_REVIEW !== '0' && !(await friendIds(db, user.id)).length) return fail(400, 'A friend has to check a quest video. Invite a friend first.');
         }
-        const waiting = (await first(db, "SELECT COUNT(*) c FROM videos WHERE user_id=? AND review_status='pending'", user.id)).c;
-        if (waiting >= 5) return fail(429, 'You already have 5 videos waiting for a friend to review. Wait for them first.');
         await enforceStorage(env);
         if (!canStore(await usedBytes(db), len, limitBytes(env))) return fail(507, 'Storage is full right now. Older videos are scheduled for deletion; try again after they are removed, or ask the owner to raise the limit.');
         const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
@@ -494,15 +518,19 @@ export default {
         const bytes = await req.arrayBuffer();
         if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
         // with friends, a friend has to look at the video before it counts. Alone, nobody can, so it counts at once. (Set the variable REQUIRE_REVIEW to 0 to switch review off.)
-        const status = env.REQUIRE_REVIEW !== '0' && count > 0 && (await friendIds(db, user.id)).length > 0 ? 'pending' : 'approved';
-        // nobody needs to watch a video that counts at once, so it is not stored at all (the person keeps it on their own device)
-        const stored = !(status === 'approved' && dropAfterReview(env));
+        // the app counts it and it counts at once. Friends get a window to watch it and report it (with a reason the AI checks).
+        // Alone, nobody can report it, so it is not stored at all (the person keeps it on their own device).
+        const status = 'approved';
+        const hasFriends = (await friendIds(db, user.id)).length > 0;
+        const stored = hasFriends || !dropAfterReview(env);
         if (stored) await env.VIDEOS.put(key, bytes);
         const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status,deleted,quest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
           user.id, day, count, method, confidence, duration, stored ? key : '', mime, Date.now(), stored ? bytes.byteLength : 0, status, stored ? 0 : 1, quest ? quest.id : null);
+        if (hasFriends && count > 0) await run(db, "UPDATE videos SET review_reason='ai' WHERE id=?", r.meta.last_row_id);
         await enforceStorage(env);
         await run(db, "UPDATE dares SET video_id=? WHERE to_id=? AND day=? AND kind='challenge' AND status='open' AND video_id IS NULL", r.meta.last_row_id, user.id, day);
-        if (status === 'approved') await completeVideoDares(db, env, r.meta.last_row_id);
+        // gems for quests and video dares are paid when the report window closes; alone, there is no window
+        if (!(hasFriends && count > 0)) await completeVideoDares(db, env, r.meta.last_row_id);
         const { streak, keyEarned, unlocked } = await settle(db, env, user.id, day);
         return json({ ok: true, id: r.meta.last_row_id, status, streak, keyEarned, unlocked });
       }
@@ -532,6 +560,30 @@ export default {
           return json({ ok: true, status: 'rejected' });
         }
         return fail(400, 'Choose approve or reject.');
+      }
+
+      // a friend reports a video that already counts: they must have watched it and say why. The AI checks the reason.
+      const rep = /^\/api\/videos\/(\d+)\/report$/.exec(p);
+      if (m === 'POST' && rep) {
+        const v = await first(db, 'SELECT id, user_id, day, count, duration, confidence, review_status, review_reason, deleted FROM videos WHERE id=?', Number(rep[1]));
+        if (!v || !(await friendIds(db, user.id)).includes(v.user_id)) return fail(404, 'not found');
+        if (v.review_status !== 'approved' || v.review_reason !== 'ai' || v.deleted) return fail(400, 'The time to report this video is over.');
+        const b = await req.json().catch(() => ({}));
+        if (!b.watched) return fail(400, 'Watch the video before you report it.');
+        if (!REVIEW_REASONS[b.reason] || b.reason === 'expired') return fail(400, 'Pick a reason.');
+        const note = String(b.note || '').trim().slice(0, 280);
+        if (!note) return fail(400, 'Tell your friend why. A reason is required.');
+        if ((await first(db, 'SELECT COUNT(*) c FROM reports WHERE video_id=? AND user_id=?', v.id, user.id)).c) return fail(400, 'You already reported this video.');
+        const refused = (await first(db, 'SELECT COUNT(*) c FROM reports WHERE user_id=? AND upheld=0 AND created>?', user.id, Date.now() - 864e5)).c;
+        if (refused >= 3) return fail(429, 'Three of your reports were turned down today. Try again tomorrow.');
+        const verdict = judgeReport({ reason: b.reason, note, count: v.count, duration: v.duration, confidence: v.confidence });
+        await run(db, 'INSERT INTO reports(video_id,user_id,reason,note,upheld,why,created) VALUES(?,?,?,?,?,?,?)', v.id, user.id, b.reason, note, verdict.valid ? 1 : 0, verdict.why, Date.now());
+        if (!verdict.valid) return json({ ok: true, upheld: false, why: verdict.why });
+        await run(db, "UPDATE videos SET review_status='rejected', reviewer_id=?, review_reason=?, review_note=?, reviewed_at=? WHERE id=? AND review_status='approved'", user.id, b.reason, note, Date.now(), v.id);
+        await run(db, "UPDATE dares SET video_id=NULL WHERE video_id=? AND status='open'", v.id); // the dare stays open: try again
+        await dropFile(db, env, v.id);
+        await settle(db, env, v.user_id, v.day);
+        return json({ ok: true, upheld: true, why: verdict.why });
       }
 
       // gem shop: buy a day off. Same effect as a rest pass for today, but it costs a lot of gems.

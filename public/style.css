@@ -220,3 +220,6 @@ button.opt:hover:not(:disabled) { border-color: var(--cyan); filter: none; }
 .qbanner { align-items: center; justify-content: space-between; border: 1px solid var(--cyan); border-radius: 8px; margin-bottom: 12px; }
 .qbanner > div { flex: 1; }
 .friendpick .ms { margin-right: 4px; }
+
+textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font: inherit; resize: vertical; outline: none; }
+textarea:focus { border-color: var(--cyan); }

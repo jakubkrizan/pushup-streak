@@ -1,4 +1,4 @@
-// Gem shop dares. Needs a fresh local Worker:  npx wrangler dev --local --port 8791 --var SETUP_CODE:localtest --persist-to <dir>
+// Gem shop dares. Needs a fresh local Worker:  npx wrangler dev --local --port 8791 --var SETUP_CODE:localtest --var REVIEW_AUTO_SECONDS:3 --persist-to <dir>
 // run: node test/dares.flow.mjs <dir>
 import fs from 'node:fs'; import { execSync } from 'node:child_process';
 const B = 'http://localhost:8791', P = process.argv[2];
@@ -33,19 +33,17 @@ r = await dare(alice, 'Bob', 'challenge', 'slow');
 ok(r.s === 200 && r.b.wallet.gems === 60, 'a video dare costs 15 gems');
 ok((await dare(alice, 'Bob', 'challenge', 'slow')).s === 400, 'the same dare twice is refused');
 
-// Bob does it. The reviewer sees the dare, and can reject if it was not done.
+// Bob does it. Friends see the dare, and can report the video if it was not done (the app checks the reason).
 await up(bob, 11);
 st = await state(alice);
 const v1 = st.feed.find((v) => v.name === 'Bob');
-ok(v1.dares.length === 1 && v1.dares[0].from === 'Alice' && /Slow reps/.test(v1.dares[0].text), 'the reviewer sees the dare that came with the video');
-r = await call(alice, 'POST', `/api/videos/${v1.id}/review`, { verdict: 'reject', watched: true, reason: 'dare' });
-ok(r.s === 200, 'rejected: the dare was not done');
+ok(v1.dares.length === 1 && v1.dares[0].from === 'Alice' && /Slow reps/.test(v1.dares[0].text), 'friends see the dare that came with the video');
+r = await call(alice, 'POST', `/api/videos/${v1.id}/report`, { watched: true, reason: 'dare', note: 'He did normal speed push-ups, not slow reps like the dare says' });
+ok(r.s === 200 && r.b.upheld === true, 'reported and upheld: the dare was not done');
 st = await state(bob);
 ok(st.dares.incoming.filter((d) => d.status === 'open').length === 2, 'both dares are still open after a rejection');
 await up(bob, 11);
-const v2 = (await state(alice)).feed.find((v) => v.name === 'Bob' && v.review_status === 'pending');
-r = await call(alice, 'POST', `/api/videos/${v2.id}/review`, { verdict: 'approve' });
-ok(r.s === 200, 'second try approved');
+await new Promise((res) => setTimeout(res, 4500)); // the report window closes (REVIEW_AUTO_SECONDS:3), then the dares pay
 st = await state(bob);
 ok(row(st, 'Bob').doneToday && st.wallet.gems === 100 + 12 + 7, 'Bob finished: he earns half of each dare in gems (12 + 7)');
 ok(st.dares.incoming.every((d) => d.status === 'done'), 'dares marked done');

@@ -143,7 +143,7 @@ async function showAuth() {
     h('h2', {}, 'Private and free'),
     h('div', { class: 'facts' },
       fact('lock', 'Private by design', 'Anyone can sign up, but only friends you connect with by invite link can see your streak and videos. After a friend has reviewed a video, the cloud copy is deleted and the original stays on your own device.'),
-      fact('how_to_reg', 'Friends check each other', 'The app counts, but a friend has to review your video before it counts. Knees on the floor? They send it back.'),
+      fact('how_to_reg', 'Friends keep it honest', 'The app counts your push-ups and they count at once. For 24 hours a friend can watch the video and report it, but they have to say why, and the app checks the reason. Knees on the floor? That is a good reason.'),
       fact('redeem', 'Gem shop', 'Spend gems to dare a friend with extra push-ups or a harder style on video, or to buy yourself a day off.'),
       fact('3d_rotation', 'Any camera angle', 'The count uses the 3D angle of your elbows, so the side or a slight angle both work.'),
       fact('code', 'Open source', 'No ads, no subscription. Run your own copy if you like.')),
@@ -177,7 +177,7 @@ async function refresh(first) {
 function renderShell() {
   app.replaceChildren(
     h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
-      h('div', { class: 'row' }, h('span', { class: 'mute' }, state.me), themeButton(),
+      h('div', { class: 'row' }, h('button', { class: 'ghost', title: 'Change your name (once a day)', onclick: renameMe }, state.me, ic('edit', 'sm')), themeButton(),
         h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
     h('div', { id: 'today' }),
     h('div', { id: 'wallet', class: 'wallet' }),
@@ -335,6 +335,18 @@ function renderGroups() {
     ...crews.map((g) => h('button', { class: group === g.id ? '' : 'plain', onclick: () => { group = g.id; refresh(); } }, ic('groups', 'sm'), g.name)),
     h('button', { class: 'ghost', onclick: newGroup }, ic('add', 'sm'), 'New group')),
     ...[c ? h('div', { class: 'mute', style: 'margin:6px 0 4px' }, `${c.members.join(', ')}. Invite adds people to this group. `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); leave(); } }, 'Leave group')) : null].filter(Boolean));
+}
+
+// you can change your name once every 24 hours
+async function renameMe() {
+  const name = (prompt('New name (2-20 characters). You can change it once a day.', state.me) || '').trim();
+  if (!name || name === state.me) return;
+  try {
+    const r = await post('/api/rename', { name });
+    for (const k of ['ach2:', 'ach:']) { const v = localStorage.getItem(k + state.me); if (v != null) localStorage.setItem(k + r.name, v); }
+    toast('Name changed to ' + r.name + '.', 'check_circle');
+    await boot();
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 // ---------- friend review: accept or send back ----------
@@ -550,7 +562,8 @@ function reviewChips(v) {
   if (v.quest) out.push(h('div', { class: 'chip' }, ic('task_alt', 'sm'), `Quest: ${v.quest.name} (${v.quest.reps} push-ups, ${v.quest.gems} gems when accepted)`));
   for (const d of v.dares || []) out.push(h('div', { class: 'chip' }, ic('redeem', 'sm'), `Dare from ${d.from}: ${d.text}`));
   if (v.review_status === 'pending') out.push(h('div', { class: 'chip' }, ic('hourglass_top', 'sm'), v.name === state.me ? 'Waiting for a friend to review. It counts once they accept.' : 'Waiting for a review.'));
-  else if (v.review_status === 'rejected') out.push(h('div', { class: 'chip bad' }, ic('block', 'sm'), `${v.reviewer} sent it back: ${state.reviewReasons[v.review_reason] || 'not accepted'}${v.review_note ? ` ("${v.review_note}")` : ''}. It does not count.`));
+  else if (v.review_status === 'rejected') out.push(h('div', { class: 'chip bad' }, ic('block', 'sm'), v.reviewer ? `${v.reviewer} reported it: ${state.reviewReasons[v.review_reason] || 'not accepted'}${v.review_note ? ` ("${v.review_note}")` : ''}. The app checked the reason and agreed. It does not count.` : `${state.reviewReasons[v.review_reason] || 'Not accepted'}. It does not count.`));
+  else if (v.review_reason === 'ai') out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), v.name === state.me ? 'Counted by the app. For 24 hours a friend can report it, with a reason.' : v.confidence === 'high' ? 'Counted by the app.' : 'Counted by the app, but it was not sure. Worth a look.'));
   else if (v.reviewer) out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), `Accepted by ${v.reviewer}`));
   else if (v.review_reason === 'auto') out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), 'Accepted automatically: the app was sure and no friend looked in 24 hours'));
   return out.length ? h('div', {}, out) : null;
@@ -566,7 +579,34 @@ function renderFeed() {
       h('div', {}, h('b', {}, v.name), h('span', { class: 'mute' }, ' · ' + ago(v.created))),
       h('div', { class: 'row' }, h('span', { class: 'cnt' }, ic('fitness_center', 'sm'), v.count),
         v.name === state.me ? h('button', { class: 'danger', title: 'Delete', onclick: async () => { if (confirm('Delete this video?')) { await api('/api/videos/' + v.id, { method: 'DELETE' }); refresh(); } } }, ic('delete', 'sm')) : null)),
-    reviewChips(v), mediaBlock(v))));
+    reviewChips(v), mediaBlock(v), reportBox(v))));
+}
+
+// a friend can watch a counted video and report it. A reason is required and the app checks it.
+function reportBox(v) {
+  if (v.name === state.me || v.review_reason !== 'ai' || v.deleted) return null;
+  if (v.myReport) return h('div', { class: 'chip' }, ic(v.myReport.upheld ? 'gavel' : 'info', 'sm'), `You reported this. ${v.myReport.why}`);
+  const box = h('div', { style: 'margin-top:10px' });
+  const open = () => {
+    const pick = h('select', { class: 'sel' }, ...Object.entries(state.reviewReasons).filter(([k]) => k !== 'expired' && (k !== 'dare' || (v.dares || []).length) && (k !== 'quest' || v.quest)).map(([k, t]) => h('option', { value: k }, t)));
+    const note = h('textarea', { rows: 3, maxlength: 280, placeholder: 'What exactly did you see, and where in the video? A real reason is required.', style: 'margin:8px 0;width:100%' });
+    const watched = h('input', { type: 'checkbox', style: 'width:auto;margin:0 8px 0 0' });
+    const go = h('button', { onclick: async () => {
+      go.disabled = true;
+      try {
+        const r = await post(`/api/videos/${v.id}/report`, { watched: watched.checked, reason: pick.value, note: note.value });
+        toast(r.upheld ? 'The app agreed. That video no longer counts.' : r.why, r.upheld ? 'gavel' : 'info');
+        await refresh();
+      } catch (e) { toast(e.message, 'error'); go.disabled = false; }
+    } }, 'Send report');
+    box.replaceChildren(h('label', {}, 'Why does it not count?'), pick, note,
+      h('label', { class: 'row', style: 'margin:0 0 10px;align-items:center' }, watched, 'I watched the whole video'),
+      h('div', { class: 'mute', style: 'margin-bottom:10px' }, 'The app checks your reason. If it holds up, the video is rejected. If not, it stays. Reports without a real reason are turned down.'),
+      h('div', { class: 'row' }, go, h('button', { class: 'ghost', onclick: () => box.replaceChildren(btn) }, 'Cancel')));
+  };
+  const btn = h('button', { class: 'plain', onclick: open }, ic('flag', 'sm'), 'Report this video');
+  box.replaceChildren(btn);
+  return box;
 }
 
 // ---------- uploader + analysis ----------
@@ -640,7 +680,7 @@ function showResult(work, url, { result, duration }, file) {
   if (r.count > 0 && r.confidence !== 'high') notes.push(`Check the video: a second method counted ${r.altCount}.`);
   const questOn = activeQuest && r.count >= activeQuest.reps ? activeQuest : null;
   if (activeQuest) notes.push(questOn ? `This counts for the quest "${activeQuest.name}".` : `The quest "${activeQuest.name}" needs ${activeQuest.reps} push-ups, so this posts as a normal video with no quest reward.`);
-  if (r.count > 0 && state.crew.length > 1) notes.push('A friend will review it before it counts. Real push-ups: straight body, knees off the floor.');
+  if (r.count > 0 && state.crew.length > 1) notes.push('It counts at once. For 24 hours your friends can watch it and report it, with a reason the app checks. Real push-ups: straight body, knees off the floor.');
   if (r.count > 0) {
     const me = state.crew.find((c) => c.name === state.me);
     const total = (me?.todayCount || 0) + r.count, need = me?.todayTarget || 1;
@@ -675,7 +715,7 @@ function showResult(work, url, { result, duration }, file) {
       if (!res.ok) throw new Error(body.error || 'Upload failed');
       localPut(body.id, file); // your own copy stays on this device
       const st = body.streak;
-      if (body.status === 'pending') toast('Posted. A friend has to review it before it counts.', 'hourglass_top');
+      if (body.status === 'pending') toast('Posted. It counts once it is accepted.', 'hourglass_top');
       else if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key. Tomorrow: ${st.streak + 1} push-ups.`, 'key');
       else toast(st.doneToday ? `Posted. Day ${st.streak} done.` : `Posted. ${st.todayTarget - st.todayCount} more today to keep the streak.`, 'check_circle');
       activeQuest = null; renderUploader(); refresh();
