@@ -205,3 +205,6 @@ button.opt:hover:not(:disabled) { border-color: var(--cyan); filter: none; }
 .brand .logo { width: 28px; height: 28px; border-radius: 7px; flex: none; }
 
 .msgprev { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; font-size: 14px; color: var(--mute); }
+
+.savelink { display: inline-flex; gap: 6px; align-items: center; margin: 8px 0 0; color: var(--text); font-size: 14px; }
+.gone video { width: 100%; border-radius: 8px; }

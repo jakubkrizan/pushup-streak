@@ -49,6 +49,21 @@ function themeButton() {
 
 const rewardText = (r) => [r.keys && `${r.keys} key${r.keys > 1 ? 's' : ''}`, r.gems && `${r.gems} gems`, r.passes && `${r.passes} rest pass${r.passes > 1 ? 'es' : ''}`].filter(Boolean).join(', ');
 
+// ---------- your own copy of each video, on this device only ----------
+const localDB = () => new Promise((ok, no) => { const q = indexedDB.open('onemore-videos', 1); q.onupgradeneeded = () => q.result.createObjectStore('v'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+async function localPut(id, blob) { try { const d = await localDB(); await new Promise((ok, no) => { const t = d.transaction('v', 'readwrite'); t.objectStore('v').put(blob, String(id)); t.oncomplete = ok; t.onerror = () => no(t.error); }); return true; } catch { return false; } }
+async function localGet(id) { try { const d = await localDB(); return await new Promise((ok) => { const q = d.transaction('v').objectStore('v').get(String(id)); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); } catch { return null; } }
+
+// ---------- human check for public sign-up (a small puzzle the browser solves, no third party) ----------
+async function solvePuzzle({ c, bits }) {
+  const te = new TextEncoder();
+  const ok = (d) => { let n = 0; for (const b of d) { if (b === 0) { n += 8; continue; } n += Math.clz32(b) - 24; break; } return n >= bits; };
+  for (let base = 0; ; base += 600) {
+    const hashes = await Promise.all(Array.from({ length: 600 }, (_, i) => crypto.subtle.digest('SHA-256', te.encode(`${c}:${base + i}`))));
+    for (let i = 0; i < hashes.length; i++) if (ok(new Uint8Array(hashes[i]))) return { c, n: base + i };
+  }
+}
+
 // ---------- auth screen + landing ----------
 const fact = (k, title, text) => h('div', {}, k.length > 2 ? ic(k) : h('div', { class: 'k' }, k), h('div', {}, h('h3', {}, title), h('p', {}, text)));
 
@@ -63,6 +78,7 @@ async function showAuth() {
   const pin = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'current-password', maxlength: 12 });
   const setup = h('input', { type: 'password', autocomplete: 'off' });
   const setupWrap = h('div', { style: 'display:none' }, h('label', {}, 'Setup code (set by whoever deployed this app)'), setup);
+  const trap = h('input', { type: 'text', name: 'website', tabindex: -1, autocomplete: 'off', 'aria-hidden': 'true', style: 'position:absolute;left:-5000px;opacity:0;height:0;width:0' });
   const go = h('button', { style: 'width:100%' }, 'Log in');
   const tLogin = h('button', {}, 'Log in');
   const tJoin = h('button', {}, 'Sign up');
@@ -75,17 +91,25 @@ async function showAuth() {
   const submit = async () => {
     msg.textContent = ''; go.disabled = true;
     try {
-      await post(mode === 'join' ? '/api/signup' : '/api/login', { name: name.value, pin: pin.value, invite: mode === 'join' ? inviteToken : undefined, setup: setup.value });
+      let human = {};
+      if (mode === 'join' && !inviteToken && !status.firstRun && status.open) {
+        go.textContent = 'Checking that you are human...';
+        const t0 = performance.now(), puzzle = await api('/api/challenge');
+        const answer = await solvePuzzle(puzzle);
+        await new Promise((r) => setTimeout(r, Math.max(0, 1300 - (performance.now() - t0)))); // the server wants at least a second to pass
+        human = { ...answer, website: trap.value };
+      }
+      await post(mode === 'join' ? '/api/signup' : '/api/login', { name: name.value, pin: pin.value, invite: mode === 'join' ? inviteToken : undefined, setup: setup.value, ...human });
       boot();
-    } catch (e) { msg.textContent = e.message; } finally { go.disabled = false; }
+    } catch (e) { msg.textContent = e.message; } finally { go.disabled = false; go.textContent = mode === 'join' ? 'Create account' : 'Log in'; }
   };
   go.onclick = submit;
   pin.addEventListener('keydown', (e) => e.key === 'Enter' && submit());
   const authCard = h('div', { class: 'auth', id: 'join' },
     inviteToken ? h('div', { class: 'card invite' }, ic('group_add'), h('div', {}, inviter ? `${inviter} invited you. Sign up (or log in) and you will be friends.` : 'This invite link is expired or was already used.')) : null,
     h('div', { class: 'tabs' }, tLogin, tJoin),
-    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, setupWrap, msg, go),
-    inviteToken ? null : h('p', { class: 'mute', style: 'margin-top:12px' }, 'Sign-up is by invite link from a friend.'));
+    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, setupWrap, trap, msg, go),
+    inviteToken ? null : h('p', { class: 'mute', style: 'margin-top:12px' }, status.open ? 'Free for everyone. To see a friend\'s videos and streak, connect with them through an invite link.' : 'Sign-up is by invite link from a friend.'));
 
   app.replaceChildren(h('div', { class: 'landing' },
     h('div', { class: 'lnav' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
@@ -115,7 +139,7 @@ async function showAuth() {
 
     h('h2', {}, 'Private and free'),
     h('div', { class: 'facts' },
-      fact('lock', 'Friends only', 'Videos are visible to you and the friends you invite. Sign-up is by invite link.'),
+      fact('lock', 'Private by design', 'Anyone can sign up, but only friends you connect with by invite link can see your streak and videos. After a friend has reviewed a video, the cloud copy is deleted and the original stays on your own device.'),
       fact('how_to_reg', 'Friends check each other', 'The app counts, but a friend has to review your video before it counts. Knees on the floor? They send it back.'),
       fact('redeem', 'Gem shop', 'Spend gems to dare a friend with extra push-ups or a harder style on video, or to buy yourself a day off.'),
       fact('3d_rotation', 'Any camera angle', 'The count uses the 3D angle of your elbows, so the side or a slight angle both work.'),
@@ -446,7 +470,16 @@ function storageNote() {
 
 // a normal video, a video with a deletion warning, or a note that it was removed
 function mediaBlock(v) {
-  if (v.deleted) return h('div', { class: 'gone' }, ic('delete_sweep'), 'This video was deleted to free up space. The push-ups still count.');
+  if (v.deleted) {
+    const gone = h('div', { class: 'gone' }, ic('delete_sweep'), v.name === state.me ? 'The cloud copy was deleted after review. Your original is only on your device.' : 'The video was removed from the cloud after review. The push-ups still count.');
+    if (v.name === state.me) localGet(v.id).then((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      gone.replaceChildren(h('video', { src: url + '#t=0.1', controls: true, preload: 'metadata', playsinline: true }), h('a', { href: url, download: `pushups-${v.id}.mp4`, class: 'savelink' }, ic('download', 'sm'), 'Save to this device'));
+      gone.className = '';
+    });
+    return gone;
+  }
   const video = h('video', { src: '/media/' + v.id + '#t=0.1', controls: true, preload: 'metadata', playsinline: true });
   if (!v.delete_at) return video;
   return h('div', {}, h('div', { class: 'warn' }, ic('warning', 'sm fill'), `This video will be deleted ${when(v.delete_at)} to free up space.`,
@@ -480,7 +513,7 @@ function renderUploader() {
   const gallery = h('input', { type: 'file', accept: 'video/*', style: 'display:none' });
   const camera = h('input', { type: 'file', accept: 'video/*', capture: 'environment', style: 'display:none' }); // opens the phone camera
   const drop = h('div', { class: 'drop', onclick: () => gallery.click() }, ic('video_call', 'xl'),
-    h('div', {}, 'Choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:4px' }, 'MP4, MOV or WebM. Big videos are shrunk for you. Whole body in frame, from the side works best.')));
+    h('div', {}, 'Choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:4px' }, 'MP4, MOV or WebM. Whole body in frame, from the side works best. Your copy stays on this device; the cloud copy is deleted after a friend has reviewed it.')));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) start(e.dataTransfer.files[0]); });
@@ -573,6 +606,7 @@ function showResult(work, url, { result, duration }, file) {
       const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': payload.type || 'video/mp4' }, body: payload });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Upload failed');
+      localPut(body.id, file); // your own copy stays on this device
       const st = body.streak;
       if (body.status === 'pending') toast('Posted. A friend has to review it before it counts.', 'hourglass_top');
       else if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key. Tomorrow: ${st.streak + 1} push-ups.`, 'key');

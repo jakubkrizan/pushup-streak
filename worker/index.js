@@ -23,6 +23,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS videos_user_day ON videos(user_id, day)`,
   `CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, inviter_id INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS friends (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b), CHECK (a < b))`,
+  `CREATE TABLE IF NOT EXISTS signups (ip TEXT NOT NULL, ts INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS pow_used (c TEXT PRIMARY KEY, ts INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS wallet (user_id INTEGER PRIMARY KEY, keys INTEGER NOT NULL DEFAULT 0, gems INTEGER NOT NULL DEFAULT 0, passes INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS earned (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
@@ -105,6 +107,53 @@ async function enforceStorage(env) {
   for (const id of plan.mark) await run(db, 'UPDATE videos SET delete_at=? WHERE id=?', plan.deleteAt, id);
 }
 
+// Privacy: once a video has been looked at (or never needed looking at), the cloud copy is deleted. The count and streak stay; the person keeps the original on their own device.
+// Set DELETE_AFTER_REVIEW=0 to keep videos until the storage guard removes them.
+const dropAfterReview = (env) => env.DELETE_AFTER_REVIEW !== '0';
+async function dropFile(db, env, id) {
+  if (!dropAfterReview(env)) return;
+  const v = await first(db, 'SELECT file FROM videos WHERE id=? AND deleted=0', id);
+  if (!v) return;
+  if (v.file) await env.VIDEOS.delete(v.file);
+  await run(db, "UPDATE videos SET deleted=1, file='' WHERE id=?", id);
+}
+// ---------- public sign-up: bot check ----------
+// No third party needed. The browser has to solve a small puzzle (a hash with a few leading zero bits) that the server signed,
+// which costs a real computer about a second but makes mass sign-ups expensive. Plus: a hidden trap field, a minimum wait,
+// each puzzle works once, 3 sign-ups per address per day, and a cap on the total number of accounts.
+const POW_BITS = 17;
+const enc = new TextEncoder();
+const hexBuf = (buf) => hex(new Uint8Array(buf));
+async function hmac(env, text) {
+  const key = await crypto.subtle.importKey('raw', enc.encode('pow:' + (env.SETUP_CODE || 'open')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hexBuf(await crypto.subtle.sign('HMAC', key, enc.encode(text)));
+}
+async function newChallenge(env) {
+  const body = `${Date.now()}.${randomHex(8)}`;
+  return { c: `${body}.${(await hmac(env, body)).slice(0, 32)}`, bits: POW_BITS };
+}
+const leadingZeroBits = (bytes) => { let n = 0; for (const b of bytes) { if (b === 0) { n += 8; continue; } n += Math.clz32(b) - 24; break; } return n; };
+async function checkHuman(env, db, req, b) {
+  if (b.website) return 'Something is wrong with this sign-up.'; // hidden trap field: only bots fill it in
+  const [ts, nonce, sig] = String(b.c || '').split('.');
+  if (!ts || !nonce || !sig || sig !== (await hmac(env, `${ts}.${nonce}`)).slice(0, 32)) return 'Human check failed. Reload the page and try again.';
+  const age = Date.now() - Number(ts);
+  if (!(age > 1000 && age < 15 * 60_000)) return age <= 1000 ? 'Too fast. Try again.' : 'The check expired. Try again.';
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`${b.c}:${String(b.n || '')}`)));
+  if (leadingZeroBits(digest) < POW_BITS) return 'Human check failed. Reload the page and try again.';
+  await run(db, 'DELETE FROM pow_used WHERE ts < ?', Date.now() - 20 * 60_000);
+  try { await run(db, 'INSERT INTO pow_used(c,ts) VALUES(?,?)', b.c, Date.now()); } catch { return 'Human check was already used. Reload the page.'; }
+  return null;
+}
+async function signupLimited(env, db, req) {
+  const ip = hexBuf(await crypto.subtle.digest('SHA-256', enc.encode((req.headers.get('CF-Connecting-IP') || 'local') + ':signup')));
+  const now = Date.now();
+  await run(db, 'DELETE FROM signups WHERE ts < ?', now - 864e5);
+  if ((await first(db, 'SELECT COUNT(*) c FROM signups WHERE ip=?', ip)).c >= (Number(env.SIGNUPS_PER_IP_DAY) || 3)) return 'Too many accounts from this network today. Try again tomorrow, or ask a friend for an invite link.';
+  if ((await userCount(db)) >= (Number(env.MAX_USERS) || 500)) return 'This app is full right now. Ask a friend for an invite link.';
+  await run(db, 'INSERT INTO signups(ip,ts) VALUES(?,?)', ip, now);
+  return null;
+}
 const userCount = async (db) => (await first(db, 'SELECT COUNT(*) c FROM users')).c;
 async function makeFriends(db, x, y) {
   if (x !== y) await run(db, 'INSERT OR IGNORE INTO friends(a,b) VALUES(?,?)', Math.min(x, y), Math.max(x, y));
@@ -179,7 +228,7 @@ async function settle(db, env, userId, day) {
 
 // ---------- friend review ----------
 const restsLast7 = async (db, userId, today) => (await first(db, 'SELECT COUNT(*) c FROM rests WHERE user_id=? AND day>?', userId, new Date(Date.parse(today + 'T00:00:00Z') - 7 * 864e5).toISOString().slice(0, 10))).c;
-const REVIEW_REASONS = { dare: 'Did not do the dare', knees: 'Knees on the floor', depth: 'Not low enough', body: 'Body not straight', count: 'Fewer reps than the app counted', cut: 'Video is cut or sped up', other: 'Something else' };
+const REVIEW_REASONS = { expired: 'Nobody reviewed it in 7 days', dare: 'Did not do the dare', knees: 'Knees on the floor', depth: 'Not low enough', body: 'Body not straight', count: 'Fewer reps than the app counted', cut: 'Video is cut or sped up', other: 'Something else' };
 // a friend has 24 h to look. If the app was confident and nobody did, it counts. A removed video cannot be reviewed, so it counts too.
 async function sweepReviews(db, env) {
   const limit = Date.now() - (Number(env.REVIEW_AUTO_SECONDS) || 86400) * 1000;
@@ -187,7 +236,15 @@ async function sweepReviews(db, env) {
   for (const v of rows) {
     await run(db, "UPDATE videos SET review_status='approved', review_reason='auto', reviewed_at=? WHERE id=? AND review_status='pending'", Date.now(), v.id);
     await completeVideoDares(db, env, v.id);
+    await dropFile(db, env, v.id);
     await settle(db, env, v.user_id, v.day);
+  }
+  // nobody reviewed it for a week (and the app was not sure): it is dropped and does not count
+  const old = await all(db, "SELECT id FROM videos WHERE review_status='pending' AND created<?", Date.now() - (Number(env.REVIEW_EXPIRE_SECONDS) || 7 * 86400) * 1000);
+  for (const v of old) {
+    await run(db, "UPDATE videos SET review_status='rejected', review_reason='expired', reviewed_at=? WHERE id=? AND review_status='pending'", Date.now(), v.id);
+    await run(db, "UPDATE dares SET video_id=NULL WHERE video_id=? AND status='open'", v.id);
+    await dropFile(db, env, v.id);
   }
 }
 async function crewStatus(db, viewerId, today) {
@@ -216,17 +273,24 @@ export default {
 
       if (m === 'GET' && p === '/api/status') {
         const firstRun = (await userCount(db)) === 0;
-        return json({ firstRun, needsSetupCode: firstRun && !!env.SETUP_CODE });
+        return json({ firstRun, needsSetupCode: firstRun && !!env.SETUP_CODE, open: env.OPEN_SIGNUP === '1' });
       }
 
+      if (m === 'GET' && p === '/api/challenge') return json(await newChallenge(env));
       if (m === 'POST' && p === '/api/signup') {
         if (await tooMany(req, db)) return fail(429, 'Too many attempts, try again in a few minutes.');
-        const { name, pin, invite, setup } = await bodyJson(req);
+        const signupBody = await bodyJson(req);
+        const { name, pin, invite, setup } = signupBody;
+        const bodyJsonOf = async () => signupBody;
         const inv = invite ? await validInvite(db, invite) : null;
         if (invite && !inv) return fail(400, 'This invite link is expired or was already used.');
         if (!inv) {
           const firstRun = (await userCount(db)) === 0;
           if (!firstRun && env.OPEN_SIGNUP !== '1') return fail(403, 'Sign-up is by invite only. Ask a friend for an invite link.');
+          if (!firstRun) {
+            const bad = (await checkHuman(env, db, req, await bodyJsonOf(req))) || (await signupLimited(env, db, req));
+            if (bad) return fail(400, bad);
+          }
           if (firstRun && env.SETUP_CODE && String(setup || '') !== env.SETUP_CODE) return fail(403, 'Wrong setup code.');
         }
         if (!/^[\w .-]{2,20}$/.test(name || '')) return fail(400, 'Name: 2-20 letters, numbers or spaces.');
@@ -331,17 +395,21 @@ export default {
         if (!Number.isInteger(count) || count < 0 || count > 500) return fail(400, 'Bad count.');
         if (!/^video\/[\w.+-]+$/.test(mime)) return fail(400, 'Send a video file.');
         if (!len || len > MAX_BYTES || !req.body) return fail(413, `Video must be under ${MAX_BYTES / 1048576} MB.`);
+        const waiting = (await first(db, "SELECT COUNT(*) c FROM videos WHERE user_id=? AND review_status='pending'", user.id)).c;
+        if (waiting >= 5) return fail(429, 'You already have 5 videos waiting for a friend to review. Wait for them first.');
         await enforceStorage(env);
         if (!canStore(await usedBytes(db), len, limitBytes(env))) return fail(507, 'Storage is full right now. Older videos are scheduled for deletion; try again after they are removed, or ask the owner to raise the limit.');
         const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
         const key = randomHex(12) + ext;
         const bytes = await req.arrayBuffer();
         if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
-        await env.VIDEOS.put(key, bytes);
         // with friends, a friend has to look at the video before it counts. Alone, nobody can, so it counts at once. (Set the variable REQUIRE_REVIEW to 0 to switch review off.)
         const status = env.REQUIRE_REVIEW !== '0' && count > 0 && (await friendIds(db, user.id)).length > 0 ? 'pending' : 'approved';
-        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-          user.id, day, count, method, confidence, duration, key, mime, Date.now(), bytes.byteLength, status);
+        // nobody needs to watch a video that counts at once, so it is not stored at all (the person keeps it on their own device)
+        const stored = !(status === 'approved' && dropAfterReview(env));
+        if (stored) await env.VIDEOS.put(key, bytes);
+        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+          user.id, day, count, method, confidence, duration, stored ? key : '', mime, Date.now(), stored ? bytes.byteLength : 0, status, stored ? 0 : 1);
         await enforceStorage(env);
         await run(db, "UPDATE dares SET video_id=? WHERE to_id=? AND day=? AND kind='challenge' AND status='open' AND video_id IS NULL", r.meta.last_row_id, user.id, day);
         if (status === 'approved') await completeVideoDares(db, env, r.meta.last_row_id);
@@ -360,14 +428,17 @@ export default {
           if (v.confidence !== 'high' && !b.watched) return fail(400, 'The app was not sure about this one. Watch the video first, then decide.');
           await run(db, "UPDATE videos SET review_status='approved', reviewer_id=?, reviewed_at=? WHERE id=? AND review_status='pending'", user.id, Date.now(), v.id);
           await completeVideoDares(db, env, v.id);
-          return json({ ok: true, status: 'approved', owner: await settle(db, env, v.user_id, v.day) });
+          const owner = await settle(db, env, v.user_id, v.day);
+          await dropFile(db, env, v.id);
+          return json({ ok: true, status: 'approved', owner });
         }
         if (b.verdict === 'reject') {
           if (!b.watched) return fail(400, 'Watch the video before you reject it.');
-          if (!REVIEW_REASONS[b.reason]) return fail(400, 'Pick a reason.');
+          if (!REVIEW_REASONS[b.reason] || b.reason === 'expired') return fail(400, 'Pick a reason.');
           const note = String(b.note || '').slice(0, 140);
           await run(db, "UPDATE videos SET review_status='rejected', reviewer_id=?, review_reason=?, review_note=?, reviewed_at=? WHERE id=? AND review_status='pending'", user.id, b.reason, note, Date.now(), v.id);
           await run(db, "UPDATE dares SET video_id=NULL WHERE video_id=? AND status='open'", v.id); // the dare stays open: try again
+          await dropFile(db, env, v.id);
           return json({ ok: true, status: 'rejected' });
         }
         return fail(400, 'Choose approve or reject.');

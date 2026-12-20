@@ -129,3 +129,8 @@ cd pages && npx wrangler pages deploy --branch main
 ```
 
 `pages/wrangler.jsonc` points at the same D1 database and KV namespace. Set the secret once with `npx wrangler pages secret put SETUP_CODE --project-name onemore`. The Worker in `wrangler.jsonc` stays only for the nightly cleanup cron and has no public address.
+
+## Private videos, public sign-up
+
+- **Videos are private.** A video is kept in the cloud only until a friend has looked at it (accepted or sent back). Then the file is deleted. Counts, streaks and rewards stay. The person keeps the original on their own device (browser storage, with a "Save to this device" link). A video that counts at once (no friends yet) is never stored in the cloud. A video nobody reviews for 7 days is dropped and does not count. At most 5 videos can wait for review per person. Set `DELETE_AFTER_REVIEW=0` to keep videos until the storage guard removes them.
+- **Public sign-up** (`OPEN_SIGNUP=1`, set in `pages/wrangler.jsonc`): anyone can create an account, but strangers see nothing of anyone else until they connect through an invite link. Bot protection without any third party: the browser solves a small signed puzzle (about a second), a hidden trap field, each puzzle works once, 3 sign-ups per network per day (`SIGNUPS_PER_IP_DAY`) and at most 500 accounts (`MAX_USERS`). Invite links skip the check.
