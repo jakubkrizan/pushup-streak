@@ -142,7 +142,9 @@ canvas.graph { width: 100%; height: 110px; background: var(--bg); border: 1px so
 .hero h1 { font-size: clamp(32px, 7vw, 52px); line-height: 1.1; max-width: 14em; }
 .lead { color: var(--mute); font-size: 18px; max-width: 34em; margin: 16px 0 24px; }
 .cta { font-size: 17px; padding: 13px 24px; }
-.landing .auth { max-width: 420px; margin: 36px 0 0; scroll-margin-top: 20px; }
+.landing .auth { max-width: 420px; margin: 36px auto 0; scroll-margin-top: 20px; text-align: center; }
+.landing .auth label { text-align: left; }
+.landing .auth .invite { text-align: left; }
 .tabs { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
 .tabs button { background: transparent; color: var(--mute); border-radius: 0; }
 .tabs button.on { background: var(--text); color: var(--bg); }
@@ -176,7 +178,7 @@ canvas.graph { width: 100%; height: 110px; background: var(--bg); border: 1px so
   .result .row { width: 100%; } .result .row button { flex: 1; }
   .post video { max-height: 60vh; }
   .toast { left: 12px; right: 12px; transform: none; }
-  .landing .auth { max-width: none; }
+  .landing .auth { max-width: none; margin-left: 0; margin-right: 0; }
 }
 
 /* ---------- review, dares, shop ---------- */
