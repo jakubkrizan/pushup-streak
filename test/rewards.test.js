@@ -22,10 +22,18 @@ ok(s.streak === 0 && s.restedToday, 'pass with no history changes nothing');
 s = computeStreak(days({ 1: 1, 2: 1 }), 2, new Set());
 ok(s.streak === 1 && !s.doneToday, 'old behaviour unchanged: short day is not done');
 
+// dares: extra push-ups raise one day's target only
+s = computeStreak(days({ 1: 1, 2: 2 }), 3, new Set(), new Map([[3, 5]]));
+ok(s.todayTarget === 8 && s.streak === 2, 'a +5 dare makes today need 3+5');
+s = computeStreak(days({ 1: 1, 2: 2, 3: 8 }), 4, new Set(), new Map([[3, 5]]));
+ok(s.streak === 3 && s.todayTarget === 4, 'after a dared day the target goes on as normal (not compounding)');
+s = computeStreak(days({ 1: 1, 2: 2, 3: 7 }), 4, new Set(), new Map([[3, 5]]));
+ok(s.streak === 0, 'finishing short of the dared target breaks the streak');
+
 // roulette: shares of the wheel equal the real odds
 ok(TOTAL_WEIGHT === 100, 'weights add up to 100');
 ok(PRIZES.find((p) => p.id === 'pass').weight === 10, 'rest pass is 10%');
-ok(rollPrize(0).id === 'gems-s' && rollPrize(0.999999).id === 'gems-l', 'edges of the wheel');
+ok(rollPrize(0).id === 'gems-s' && rollPrize(0.999999).id === 'title', 'edges of the wheel');
 const N = 200000, tally = {};
 let seed = 12345; const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 for (let i = 0; i < N; i++) { const id = rollPrize(rnd()).id; tally[id] = (tally[id] || 0) + 1; }

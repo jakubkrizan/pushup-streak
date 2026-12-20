@@ -27,19 +27,23 @@ ok(r.body.keyEarned === false && !r.body.streak.doneToday, 'day 2 with 1 push-up
 r = await up(utc(0), 1);
 ok(r.body.keyEarned === true, 'day 2 reaches 2 push-ups: second key');
 st = (await call('GET', `/api/state?today=${utc(0)}`)).body;
-ok(st.wallet.keys === 2 && st.wallet.chestCost === 2, 'wallet shows 2 keys');
+ok(st.wallet.keys === 3 && st.wallet.gems === 2 && st.wallet.chestCost === 2, '2 day keys + Day one achievement key = 3 keys, Two in a row = 2 gems');
+ok(st.claimed.includes(1) && st.claimed.includes(2) && st.achievements.length === 13, 'achievements claimed once');
+ok((await call('GET', `/api/state?today=${utc(0)}`)).body.wallet.keys === 3, 'rewards are not paid twice');
 
 // delete a video, key stays
 const feed = st.feed; await call('DELETE', '/api/videos/' + feed[0].id);
-ok((await call('GET', `/api/state?today=${utc(0)}`)).body.wallet.keys === 2, 'deleting a video does not take keys back');
+ok((await call('GET', `/api/state?today=${utc(0)}`)).body.wallet.keys === 3, 'deleting a video does not take keys back');
 
 // open the chest
 const s = await call('POST', '/api/spin');
-ok(s.status === 200 && s.body.prize?.id && s.body.wallet.keys === (s.body.prize.id === 'key' ? 1 : 0), 'chest opens and costs 2 keys');
-const w = s.body.wallet;
-const expect = { 'gems-s': [2, 0, 0], 'gems-m': [5, 0, 0], 'gems-l': [15, 0, 0], key: [0, 1, 0], pass: [0, 0, 1] }[s.body.prize.id];
-ok(w.gems === expect[0] && w.keys === expect[1] && w.passes === expect[2], 'prize landed in the wallet: ' + s.body.prize.id);
-ok((await call('POST', '/api/spin')).status === 400 || w.keys === 1, 'cannot open a chest you cannot pay for');
+const spent = 3 - 2;
+ok(s.status === 200 && s.body.prize?.id, 'chest opens');
+const w = s.body.wallet, p = s.body.prize;
+const dk = p.kind === 'keys' ? p.n : 0, dg = p.kind === 'gems' ? p.n : 0, dp = p.kind === 'pass' ? 1 : 0;
+ok(w.keys === 1 + dk && w.gems === 2 + dg && w.passes === dp, 'prize landed in the wallet: ' + p.id + (p.title ? ' (' + p.title + ')' : ''));
+if (p.kind === 'title') { const c = (await call('GET', `/api/state?today=${utc(0)}`)).body.crew[0]; ok(c.title === p.title, 'the title shows next to your name'); }
+ok((await call('POST', '/api/spin')).status === 400, 'cannot open a chest you cannot pay for (1 key, cost 2)');
 
 // many chests in a row never break the wallet (give keys by direct d1 is not possible, so just check totals are sane)
 st = (await call('GET', `/api/state?today=${utc(0)}`)).body;

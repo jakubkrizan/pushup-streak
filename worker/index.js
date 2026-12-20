@@ -3,7 +3,9 @@
 // Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
 import { computeStreak } from '../streak.js';
 import { planRetention, canStore } from '../retention.js';
-import { rollPrize, PRIZES, CHEST_COST, PASS_GEMS, MAX_PASSES } from '../rewards.js';
+import { EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward } from '../rewards.js';
+import { rollPrize, PRIZES, TITLES, TITLE_DUPLICATE_GEMS, PASS_EXCESS_GEMS, CHEST_COST, PASS_GEMS, MAX_PASSES } from '../rewards.js';
+import { ACHIEVEMENTS } from '../achievements.js';
 
 const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; the browser shrinks bigger videos before upload
 const SESSION_DAYS = 90;
@@ -17,17 +19,33 @@ const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT, duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0, delete_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT, duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0, delete_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0, review_status TEXT NOT NULL DEFAULT 'approved', reviewer_id INTEGER, review_reason TEXT, review_note TEXT, reviewed_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS videos_user_day ON videos(user_id, day)`,
   `CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, inviter_id INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS friends (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b), CHECK (a < b))`,
   `CREATE TABLE IF NOT EXISTS attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS wallet (user_id INTEGER PRIMARY KEY, keys INTEGER NOT NULL DEFAULT 0, gems INTEGER NOT NULL DEFAULT 0, passes INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS earned (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
+  `CREATE TABLE IF NOT EXISTS dares (id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, extra INTEGER NOT NULL DEFAULT 0, challenge TEXT, cost INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', video_id INTEGER, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS claimed (user_id INTEGER NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (user_id, d))`,
+  `CREATE TABLE IF NOT EXISTS titles (user_id INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY (user_id, title))`,
   `CREATE TABLE IF NOT EXISTS rests (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
 ];
+// columns added after the first release: an existing database gets them here (a duplicate-column error just means it is already there)
+const MIGRATE = [
+  `ALTER TABLE videos ADD COLUMN review_status TEXT NOT NULL DEFAULT 'approved'`,
+  `ALTER TABLE videos ADD COLUMN reviewer_id INTEGER`,
+  `ALTER TABLE videos ADD COLUMN review_reason TEXT`,
+  `ALTER TABLE videos ADD COLUMN review_note TEXT`,
+  `ALTER TABLE videos ADD COLUMN reviewed_at INTEGER`,
+];
 let schemaReady = null;
-const ensureSchema = (db) => (schemaReady ??= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { schemaReady = null; throw e; }));
+const ensureSchema = (db) => (schemaReady ??= (async () => {
+  await db.batch(SCHEMA.map((q) => db.prepare(q)));
+  for (const q of MIGRATE) {
+    try { await db.prepare(q).run(); } catch (e) { if (!/duplicate column/i.test(String(e.message || e))) throw e; }
+  }
+})().catch((e) => { schemaReady = null; throw e; }));
 
 // ---------- small helpers ----------
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -98,9 +116,10 @@ async function validInvite(db, token) {
 }
 
 async function streakFor(db, userId, today) {
-  const rows = await all(db, 'SELECT day, SUM(count) AS c FROM videos WHERE user_id=? GROUP BY day', userId);
+  const rows = await all(db, "SELECT day, SUM(count) AS c FROM videos WHERE user_id=? AND review_status='approved' GROUP BY day", userId);
   const rests = await all(db, 'SELECT day FROM rests WHERE user_id=?', userId);
-  return computeStreak(new Map(rows.map((r) => [dayToNum(r.day), r.c])), dayToNum(today), new Set(rests.map((r) => dayToNum(r.day))));
+  const ex = await all(db, "SELECT day, SUM(extra) AS e FROM dares WHERE to_id=? AND kind='extra' GROUP BY day", userId);
+  return computeStreak(new Map(rows.map((r) => [dayToNum(r.day), r.c])), dayToNum(today), new Set(rests.map((r) => dayToNum(r.day))), new Map(ex.map((r) => [dayToNum(r.day), r.e])));
 }
 
 // ---------- rewards: keys, gems, chests, rest passes ----------
@@ -119,14 +138,67 @@ async function payKey(db, userId, day) {
   return true;
 }
 const randomUnit = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+
+// pay a reward bundle {keys, gems, passes}. Passes you cannot hold anymore pay gems instead.
+async function addReward(db, userId, r, env) {
+  const w = await walletOf(db, userId, env);
+  const room = Math.max(0, MAX_PASSES - w.passes), givePass = Math.min(room, r.passes || 0), extra = (r.passes || 0) - givePass;
+  await run(db, 'UPDATE wallet SET keys=keys+?, gems=gems+?, passes=passes+? WHERE user_id=?', r.keys || 0, (r.gems || 0) + extra * PASS_EXCESS_GEMS, givePass, userId);
+}
+// each achievement pays once, the first time your best streak reaches it
+async function grantAchievements(db, env, userId, best) {
+  const got = [];
+  for (const a of ACHIEVEMENTS) {
+    if (best < a.d) break;
+    const r = await run(db, 'INSERT OR IGNORE INTO claimed(user_id, d) VALUES(?,?)', userId, a.d);
+    if (r.meta.changes) { await addReward(db, userId, a.reward, env); got.push({ d: a.d, name: a.name, icon: a.icon, reward: a.reward }); }
+  }
+  return got;
+}
+// ---------- gem shop: dares ----------
+async function payDare(db, env, d) {
+  const r = await run(db, "UPDATE dares SET status='done' WHERE id=? AND status='open'", d.id);
+  if (r.meta.changes) await addReward(db, d.to_id, { gems: dareReward(d.cost) }, env);
+}
+// extra push-ups are done when the day is done
+async function completeExtras(db, env, userId, day) {
+  for (const d of await all(db, "SELECT id, to_id, cost FROM dares WHERE to_id=? AND day=? AND kind='extra' AND status='open'", userId, day)) await payDare(db, env, d);
+}
+// a video dare is done when the video that carries it is approved
+async function completeVideoDares(db, env, videoId) {
+  for (const d of await all(db, "SELECT id, to_id, cost FROM dares WHERE video_id=? AND kind='challenge' AND status='open'", videoId)) await payDare(db, env, d);
+}
+
+// after anything that changes what counts: pay the day's key and any new achievements
+async function settle(db, env, userId, day) {
+  const streak = await streakFor(db, userId, day);
+  const keyEarned = streak.doneToday ? await payKey(db, userId, day) : false;
+  if (streak.doneToday) await completeExtras(db, env, userId, day);
+  return { streak, keyEarned, unlocked: await grantAchievements(db, env, userId, streak.best) };
+}
+
+// ---------- friend review ----------
+const REVIEW_REASONS = { dare: 'Did not do the dare', knees: 'Knees on the floor', depth: 'Not low enough', body: 'Body not straight', count: 'Fewer reps than the app counted', cut: 'Video is cut or sped up', other: 'Something else' };
+// a friend has 24 h to look. If the app was confident and nobody did, it counts. A removed video cannot be reviewed, so it counts too.
+async function sweepReviews(db, env) {
+  const limit = Date.now() - (Number(env.REVIEW_AUTO_SECONDS) || 86400) * 1000;
+  const rows = await all(db, "SELECT id, user_id, day FROM videos WHERE review_status='pending' AND (deleted=1 OR (confidence='high' AND created<?))", limit);
+  for (const v of rows) {
+    await run(db, "UPDATE videos SET review_status='approved', review_reason='auto', reviewed_at=? WHERE id=? AND review_status='pending'", Date.now(), v.id);
+    await completeVideoDares(db, env, v.id);
+    await settle(db, env, v.user_id, v.day);
+  }
+}
 async function crewStatus(db, viewerId, today) {
   const ids = [viewerId, ...(await friendIds(db, viewerId))];
   const users = await all(db, `SELECT id, name FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY name`, ...ids);
   const out = await Promise.all(users.map(async (u) => {
     const s = await streakFor(db, u.id, today);
-    const t = (await first(db, 'SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=?', u.id)).c;
+    const t = (await first(db, "SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=? AND review_status='approved'", u.id)).c;
+    const pendingToday = (await first(db, "SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=? AND day=? AND review_status='pending'", u.id, today)).c;
+    const title = (await first(db, 'SELECT title FROM titles WHERE user_id=? ORDER BY rowid DESC LIMIT 1', u.id))?.title || null;
     const gems = (await first(db, 'SELECT gems FROM wallet WHERE user_id=?', u.id))?.gems || 0;
-    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t, gems };
+    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t, gems, pendingToday, title };
   }));
   return out.sort((a, b) => b.streak - a.streak || b.totalPushups - a.totalPushups);
 }
@@ -213,9 +285,22 @@ export default {
         const today = url.searchParams.get('today');
         if (!DAY_RE.test(today || '')) return fail(400, 'bad day');
         const ids = [user.id, ...(await friendIds(db, user.id))];
-        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted
-          FROM videos v JOIN users u ON u.id=v.user_id WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
-        return json({ me: user.name, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+        await sweepReviews(db, env);
+        await run(db, "UPDATE dares SET status='expired' WHERE status='open' AND day < ?", today);
+        const st = await streakFor(db, user.id, today);
+        const unlocked = await grantAchievements(db, env, user.id, st.best);
+        const claimed = (await all(db, 'SELECT d FROM claimed WHERE user_id=?', user.id)).map((r) => r.d);
+        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted,
+            v.review_status, v.review_reason, v.review_note, v.reviewed_at, r.name AS reviewer
+          FROM videos v JOIN users u ON u.id=v.user_id LEFT JOIN users r ON r.id=v.reviewer_id
+          WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
+        const fids = feed.map((v) => v.id);
+        const carried = fids.length ? await all(db, `SELECT d.video_id, d.challenge, d.status, u.name AS from_name FROM dares d JOIN users u ON u.id=d.from_id WHERE d.kind='challenge' AND d.video_id IN (${fids.map(() => '?').join(',')})`, ...fids) : [];
+        for (const v of feed) v.dares = carried.filter((d) => d.video_id === v.id).map((d) => ({ from: d.from_name, text: CHALLENGES.find((c) => c.id === d.challenge)?.text || d.challenge, status: d.status }));
+        const dareRow = (d) => ({ id: d.id, kind: d.kind, extra: d.extra, text: d.kind === 'extra' ? `${d.extra} more push-ups` : CHALLENGES.find((c) => c.id === d.challenge)?.text, cost: d.cost, status: d.status, reward: dareReward(d.cost), other: d.other });
+        const incoming = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.from_id WHERE d.to_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
+        const sent = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.to_id WHERE d.from_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
+        return json({ me: user.name, dares: { incoming, sent }, shop: { extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
       }
 
       if (m === 'POST' && p === '/api/videos') {
@@ -237,12 +322,69 @@ export default {
         const bytes = await req.arrayBuffer();
         if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
         await env.VIDEOS.put(key, bytes);
-        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size) VALUES(?,?,?,?,?,?,?,?,?,?)',
-          user.id, day, count, method, confidence, duration, key, mime, Date.now(), bytes.byteLength);
+        // with friends, a friend has to look at the video before it counts. Alone, nobody can, so it counts at once. (Set the variable REQUIRE_REVIEW to 0 to switch review off.)
+        const status = env.REQUIRE_REVIEW !== '0' && count > 0 && (await friendIds(db, user.id)).length > 0 ? 'pending' : 'approved';
+        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          user.id, day, count, method, confidence, duration, key, mime, Date.now(), bytes.byteLength, status);
         await enforceStorage(env);
-        const streak = await streakFor(db, user.id, day);
-        const keyEarned = streak.doneToday ? await payKey(db, user.id, day) : false;
-        return json({ ok: true, id: r.meta.last_row_id, streak, keyEarned });
+        await run(db, "UPDATE dares SET video_id=? WHERE to_id=? AND day=? AND kind='challenge' AND status='open' AND video_id IS NULL", r.meta.last_row_id, user.id, day);
+        if (status === 'approved') await completeVideoDares(db, env, r.meta.last_row_id);
+        const { streak, keyEarned, unlocked } = await settle(db, env, user.id, day);
+        return json({ ok: true, id: r.meta.last_row_id, status, streak, keyEarned, unlocked });
+      }
+
+      // a friend reviews a video: approve, or reject with a reason
+      const rev = /^\/api\/videos\/(\d+)\/review$/.exec(p);
+      if (m === 'POST' && rev) {
+        const v = await first(db, 'SELECT id, user_id, day, confidence, review_status FROM videos WHERE id=?', Number(rev[1]));
+        if (!v || !(await friendIds(db, user.id)).includes(v.user_id)) return fail(404, 'not found');
+        if (v.review_status !== 'pending') return fail(400, 'This video was already reviewed.');
+        const b = await req.json().catch(() => ({}));
+        if (b.verdict === 'approve') {
+          if (v.confidence !== 'high' && !b.watched) return fail(400, 'The app was not sure about this one. Watch the video first, then decide.');
+          await run(db, "UPDATE videos SET review_status='approved', reviewer_id=?, reviewed_at=? WHERE id=? AND review_status='pending'", user.id, Date.now(), v.id);
+          await completeVideoDares(db, env, v.id);
+          return json({ ok: true, status: 'approved', owner: await settle(db, env, v.user_id, v.day) });
+        }
+        if (b.verdict === 'reject') {
+          if (!b.watched) return fail(400, 'Watch the video before you reject it.');
+          if (!REVIEW_REASONS[b.reason]) return fail(400, 'Pick a reason.');
+          const note = String(b.note || '').slice(0, 140);
+          await run(db, "UPDATE videos SET review_status='rejected', reviewer_id=?, review_reason=?, review_note=?, reviewed_at=? WHERE id=? AND review_status='pending'", user.id, b.reason, note, Date.now(), v.id);
+          await run(db, "UPDATE dares SET video_id=NULL WHERE video_id=? AND status='open'", v.id); // the dare stays open: try again
+          return json({ ok: true, status: 'rejected' });
+        }
+        return fail(400, 'Choose approve or reject.');
+      }
+
+      // gem shop: dare a friend with extra push-ups, or with something to do on video
+      if (m === 'POST' && p === '/api/dares') {
+        const b = await req.json().catch(() => ({}));
+        if (!DAY_RE.test(b.day || '') || Math.abs(dayToNum(b.day) - dayToNum(new Date().toISOString().slice(0, 10))) > 1) return fail(400, 'Bad date.');
+        const to = await first(db, 'SELECT id, name FROM users WHERE name=?', String(b.to || ''));
+        if (!to || to.id === user.id || !(await friendIds(db, user.id)).includes(to.id)) return fail(404, 'You can only dare your friends.');
+        let kind, extra = 0, challenge = null, cost;
+        if (b.kind === 'extra') {
+          const o = EXTRA_DARES.find((e) => e.n === Number(b.n));
+          if (!o) return fail(400, 'Pick one of the dare sizes.');
+          kind = 'extra'; extra = o.n; cost = o.cost;
+        } else if (b.kind === 'challenge') {
+          const c = CHALLENGES.find((x) => x.id === b.id);
+          if (!c) return fail(400, 'Pick a dare.');
+          kind = 'challenge'; challenge = c.id; cost = c.cost;
+        } else return fail(400, 'Pick a dare.');
+        const st = await streakFor(db, to.id, b.day);
+        if (st.doneToday) return fail(400, `${to.name} already finished today.`);
+        if (st.restedToday) return fail(400, `${to.name} is resting today.`);
+        if (kind === 'extra') {
+          const sofar = (await first(db, "SELECT COALESCE(SUM(extra),0) e FROM dares WHERE to_id=? AND day=? AND kind='extra'", to.id, b.day)).e;
+          if (sofar + extra > MAX_EXTRA_PER_DAY) return fail(400, `${to.name} already carries ${sofar} extra push-ups today. The limit is ${MAX_EXTRA_PER_DAY} a day.`);
+        } else if ((await first(db, "SELECT COUNT(*) c FROM dares WHERE to_id=? AND day=? AND kind='challenge' AND challenge=? AND status='open'", to.id, b.day, challenge)).c) return fail(400, `${to.name} already has that dare today.`);
+        await walletOf(db, user.id, env);
+        const paid = await run(db, 'UPDATE wallet SET gems=gems-? WHERE user_id=? AND gems>=?', cost, user.id, cost);
+        if (!paid.meta.changes) return fail(400, `You need ${cost} gems for that dare.`);
+        await run(db, 'INSERT INTO dares(from_id,to_id,day,kind,extra,challenge,cost,created) VALUES(?,?,?,?,?,?,?,?)', user.id, to.id, b.day, kind, extra, challenge, cost, Date.now());
+        return json({ ok: true, wallet: await walletOf(db, user.id, env), to: to.name });
       }
 
       // open a chest: costs CHEST_COST keys, the server rolls the roulette (the browser only animates it)
@@ -251,10 +393,16 @@ export default {
         const paid = await run(db, 'UPDATE wallet SET keys=keys-? WHERE user_id=? AND keys>=?', chestCost(env), user.id, chestCost(env));
         if (!paid.meta.changes) return fail(400, `You need ${chestCost(env)} keys to open a chest. One key comes with every finished day.`);
         let prize = rollPrize(randomUnit());
-        if (prize.kind === 'pass' && (await walletOf(db, user.id, env)).passes >= MAX_PASSES) prize = { id: 'gems-m', kind: 'gems', n: 5, label: '5 gems', converted: true }; // full of passes: pay gems instead
+        if (prize.kind === 'pass' && (await walletOf(db, user.id, env)).passes >= MAX_PASSES) prize = { id: 'gems-m', kind: 'gems', n: PASS_EXCESS_GEMS, label: `${PASS_EXCESS_GEMS} gems`, converted: true, note: 'Your rest pass slots were full, so it paid gems.' };
+        if (prize.kind === 'title') {
+          const owned = new Set((await all(db, 'SELECT title FROM titles WHERE user_id=?', user.id)).map((r) => r.title));
+          const free = TITLES.filter((t) => !owned.has(t));
+          if (free.length) { const t = free[Math.floor(randomUnit() * free.length)]; await run(db, 'INSERT OR IGNORE INTO titles(user_id, title) VALUES(?,?)', user.id, t); prize = { ...prize, title: t }; }
+          else prize = { id: 'gems-m', kind: 'gems', n: TITLE_DUPLICATE_GEMS, label: `${TITLE_DUPLICATE_GEMS} gems`, converted: true, note: 'You own every title, so it paid gems.' };
+        }
         if (prize.kind === 'gems') await run(db, 'UPDATE wallet SET gems=gems+? WHERE user_id=?', prize.n, user.id);
         else if (prize.kind === 'keys') await run(db, 'UPDATE wallet SET keys=keys+? WHERE user_id=?', prize.n, user.id);
-        else await run(db, 'UPDATE wallet SET passes=passes+1 WHERE user_id=?', user.id);
+        else if (prize.kind === 'pass') await run(db, 'UPDATE wallet SET passes=passes+1 WHERE user_id=?', user.id);
         return json({ prize, wallet: await walletOf(db, user.id, env) });
       }
 
@@ -322,6 +470,6 @@ export default {
 
   // Daily cleanup (cron in wrangler.jsonc): delete videos whose 2-day warning is over, warn the next oldest if still too full.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(ensureSchema(env.DB).then(() => enforceStorage(env)));
+    ctx.waitUntil(ensureSchema(env.DB).then(() => Promise.all([enforceStorage(env), sweepReviews(env.DB, env)])));
   },
 };

@@ -6,15 +6,16 @@
 // today:     dayNumber of the viewer's "today"
 // rests:     Set<dayNumber> of days covered by a rest pass (sick day). A rest day keeps the streak alive
 //            but adds nothing: the target does not go up and no key is earned.
-export function computeStreak(dayCounts, today, rests = new Set()) {
+// extras:    Map<dayNumber, n> extra push-ups a friend dared you to do that day (added to that day's target only)
+export function computeStreak(dayCounts, today, rests = new Set(), extras = new Map()) {
   const days = [...dayCounts.keys(), ...rests];
   const restedToday = rests.has(today);
-  if (!days.length) return { streak: 0, best: 0, doneToday: false, restedToday, todayCount: 0, todayTarget: 1, totalDays: 0 };
+  if (!days.length) return { streak: 0, best: 0, doneToday: false, restedToday, todayCount: 0, todayTarget: 1 + (extras.get(today) || 0), totalDays: 0 };
   let run = 0, best = 0, totalDays = 0;
   let todayTarget = 1, doneToday = false;
   for (let d = Math.min(...days); d <= today; d++) {
     const sum = dayCounts.get(d) || 0;
-    const target = run + 1;
+    const target = run + 1 + (extras.get(d) || 0);
     if (d === today) {
       todayTarget = target;
       doneToday = sum >= target;

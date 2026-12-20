@@ -21,15 +21,36 @@ Every push to your GitHub repo redeploys the app automatically.
 ## Rewards: keys, chests, gems and rest passes
 
 - **One key per finished day.** Hit the day's target and a key lands in your vault. Keys are kept even if you delete the video later.
-- **Chests are a roulette.** 3 keys open a chest and spin the wheel. Each slice is as big as its real chance: 2 gems 40%, 5 gems 25%, 1 key back 15%, **rest pass 10%**, 15 gems 10%. The server rolls the result, the browser only animates it.
+- **Chests are a roulette.** 3 keys open a chest and spin the wheel. Each slice is as big as its real chance: 2 gems 40%, 5 gems 25%, 1 key back 15%, **rest pass 10%**, 15 gems 8%, 3 keys 5%, a title 7%. The server rolls the result, the browser only animates it.
 - **Gems** pile up in the vault. **12 gems craft a rest pass**, so you are never stuck on luck alone.
 - **Rest pass = sick day.** Use one on a day you cannot train: the streak survives, but the target does not go up and no key is paid. You can hold 3 passes.
 - Rewards are on the Cloudflare version (`worker/`). The tiny self-hosted `server.js` has the streak and friends but not the vault.
 
-## Achievements and look
+## Achievements
 
-- Achievements unlock from your best streak: **1 day, 2 days, 5 days, 10 days**. You get a toast when one unlocks, and friends see how many you have.
-- Design: black, gray and white with one cyan accent. Dark mode is the default, with a light switch in the header (remembered per device). One font (IBM Plex Sans), Google Material Symbols for icons, no emoji, flat surfaces with no gradients or glow.
+13 milestones from your best streak, each paying a one-time reward: **1, 2, 5, 10, 20, 30, 50, 100, 150, 200, 250, 300 and 366 days** (a full leap year). Day one pays a key, day 10 a rest pass, day 100 five keys, 25 gems and a pass, and a full year 15 keys, 100 gems and two passes. A rest pass you cannot hold (you can carry 3) pays gems instead.
+
+## Friends check each other's push-ups
+
+- When you have friends, a friend has to review your video before it counts. Alone, nobody can, so it counts at once.
+- **The app is confident:** the friend can accept with one tap (or watch it and send it back).
+- **The app is not sure:** the friend has to watch the video before they can accept or send it back.
+- To send a video back they pick a reason: knees on the floor, not low enough, body not straight, fewer reps than counted, cut or sped up, or did not do the dare. A rejected video never counts.
+- Reviewers see the rules: straight body, knees off the floor, elbows about 90 degrees, arms straight at the top.
+- If nobody looks within 24 hours and the app was confident, it counts automatically. An unsure video waits for a human.
+- The owner can switch review off with the variable `REQUIRE_REVIEW=0`.
+
+## Gem shop: dare a friend
+
+- **More push-ups:** +5 (10 gems), +10 (25), +25 (70), +50 (150), +100 (350). It raises that friend's target for today only, up to 100 extra a day.
+- **Video dares** (5 to 30 gems): say who dared you, wide grip, slow reps, pause at the bottom, diamond push-ups, feet up. The reviewer sees the dare and can send the video back if it was not done.
+- Dares only work on a friend who has not finished today and is not resting. A rest pass is the way out.
+- Whoever finishes a dare earns half its price in gems.
+- More chest prizes: **3 keys** (5%) and collectible **titles** (7%) shown next to your name. A title you already own pays gems.
+
+## Look
+
+Black, gray and white with one cyan accent. Dark mode is the default, with a light switch in the header (remembered per device). One font (IBM Plex Sans), Google Material Symbols for icons, no emoji, flat surfaces with no gradients or glow.
 
 ## Free forever, and storage that never runs out
 

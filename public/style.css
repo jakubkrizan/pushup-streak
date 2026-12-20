@@ -178,3 +178,24 @@ canvas.graph { width: 100%; height: 110px; background: var(--bg); border: 1px so
   .toast { left: 12px; right: 12px; transform: none; }
   .landing .auth { max-width: none; }
 }
+
+/* ---------- review, dares, shop ---------- */
+.note { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; font-size: 14px; }
+.note .ms { color: var(--cyan); flex: none; margin-top: 1px; }
+.rules { border-left: 3px solid var(--cyan); padding: 4px 0 4px 14px; margin: 0 0 16px; font-size: 14px; }
+.rules ul { margin: 6px 0 0; padding-left: 18px; color: var(--mute); }
+.chip { display: flex; gap: 8px; align-items: flex-start; padding: 9px 14px; font-size: 14px; border-top: 1px solid var(--line); background: var(--bg); }
+.chip .ms { color: var(--cyan); flex: none; margin-top: 1px; }
+.chip.bad { border-left: 3px solid var(--err); }
+.revbody { padding: 12px 14px 14px; display: grid; gap: 10px; }
+.sel { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font: inherit; margin: 6px 0 0; }
+.ttl { color: var(--mute); font-weight: 400; font-size: 14px; }
+.friendpick { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.friendpick button { min-height: 38px; padding: 6px 14px; }
+.optlist { display: grid; gap: 8px; }
+button.opt { width: 100%; justify-content: space-between; text-align: left; background: var(--surface); color: var(--text); border: 1px solid var(--line); padding: 10px 14px; gap: 12px; }
+button.opt .sub { color: var(--mute); font-size: 13px; font-weight: 400; }
+button.opt .price { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; flex: none; }
+button.opt .price .ms { color: var(--cyan); }
+button.opt:hover:not(:disabled) { border-color: var(--cyan); filter: none; }
+.vault { max-height: calc(100vh - 28px); overflow-y: auto; }

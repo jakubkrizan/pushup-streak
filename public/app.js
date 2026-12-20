@@ -47,13 +47,7 @@ function themeButton() {
   return b;
 }
 
-// achievements unlock when your best streak reaches the number of days
-const ACH = [
-  { d: 1, icon: 'flag', name: 'Day one', text: 'Finish your first day.' },
-  { d: 2, icon: 'bolt', name: 'Two in a row', text: 'Finish 2 days in a row.' },
-  { d: 5, icon: 'local_fire_department', name: 'Five-day run', text: 'Keep a 5 day streak.' },
-  { d: 10, icon: 'emoji_events', name: 'Ten-day streak', text: 'Keep a 10 day streak.' },
-];
+const rewardText = (r) => [r.keys && `${r.keys} key${r.keys > 1 ? 's' : ''}`, r.gems && `${r.gems} gems`, r.passes && `${r.passes} rest pass${r.passes > 1 ? 'es' : ''}`].filter(Boolean).join(', ');
 
 // ---------- auth screen + landing ----------
 const fact = (k, title, text) => h('div', {}, k.length > 2 ? ic(k) : h('div', { class: 'k' }, k), h('div', {}, h('h3', {}, title), h('p', {}, text)));
@@ -117,11 +111,13 @@ async function showAuth() {
       fact('key', 'A key for every finished day', 'You keep it even if you delete the video later.'),
       fact('inventory_2', 'Three keys open a chest', 'The chest is a roulette. You win gems, a key back, or a rest pass.'),
       fact('bedtime', 'Rest pass for a sick day', 'A 10% slice of the wheel, or craft one from 12 gems. Your streak survives and the target stays put.'),
-      fact('emoji_events', 'Achievements', 'Badges for 1, 2, 5 and 10 days.')),
+      fact('emoji_events', 'Achievements with rewards', '13 milestones from day 1 to a full year (366 days). Each one pays keys, gems or a rest pass.')),
 
     h('h2', {}, 'Private and free'),
     h('div', { class: 'facts' },
       fact('lock', 'Friends only', 'Videos are visible to you and the friends you invite. Sign-up is by invite link.'),
+      fact('how_to_reg', 'Friends check each other', 'The app counts, but a friend has to review your video before it counts. Knees on the floor? They send it back.'),
+      fact('redeem', 'Dare your friends', 'Spend gems to add push-ups to a friend\'s day, or to make them do a harder style on video.'),
       fact('3d_rotation', 'Any camera angle', 'The count uses the 3D angle of your elbows, so the side or a slight angle both work.'),
       fact('code', 'Open source', 'No ads, no subscription. Run your own copy if you like.')),
 
@@ -148,7 +144,7 @@ async function boot() {
 async function refresh(first) {
   state = await api('/api/state?today=' + localDay());
   if (first) renderShell();
-  renderToday(); renderAch(); renderCrew(); renderFeed();
+  renderToday(); renderReview(); renderAch(); renderCrew(); renderFeed();
 }
 
 function renderShell() {
@@ -158,8 +154,9 @@ function renderShell() {
         h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
     h('div', { id: 'today' }),
     h('div', { id: 'wallet', class: 'wallet' }),
-    h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }),
-    h('div', { class: 'row between', style: 'margin-top:44px' }, h('h2', { style: 'margin:0' }, 'You and your friends'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite')),
+    h('div', { id: 'review' }),
+    h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }), h('div', { id: 'achmore' }),
+    h('div', { class: 'row between', style: 'margin-top:44px' }, h('h2', { style: 'margin:0' }, 'You and your friends'), h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: openShop }, ic('redeem', 'sm'), 'Dare'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite'))),
     h('div', { id: 'invite' }),
     h('div', { id: 'crew', class: 'list' }),
     h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' }),
@@ -203,10 +200,15 @@ function renderToday() {
       ? h('button', { class: 'ghost', onclick: useRest }, ic('bedtime', 'sm'), `Sick day: use a rest pass (${w.passes})`)
       : h('button', { class: 'ghost', onclick: openVault }, ic('bedtime', 'sm'), 'No rest pass yet'));
   }
+  const notes = [];
+  if (me.pendingToday) notes.push(`${me.pendingToday} push-up${me.pendingToday === 1 ? ' is' : 's are'} waiting for a friend to review. They count once a friend accepts.`);
+  const bounced = state.feed.find((v) => v.name === state.me && v.review_status === 'rejected' && v.day === localDay());
+  if (bounced) notes.push(`${bounced.reviewer} sent your video back: ${state.reviewReasons[bounced.review_reason] || 'not accepted'}. It does not count. Do it again and post a new one.`);
+  for (const d of state.dares.incoming.filter((x) => x.status === 'open')) notes.push(`${d.other} dared you: ${d.text}${d.kind === 'challenge' ? ' (do it in your video today)' : ''}. Finish it and earn ${d.reward} gems.`);
   document.getElementById('today').replaceChildren(h('div', { class: 'today' },
     h('div', { class: 'label' }, 'Today'), h('h1', {}, title),
     h('div', { class: 'figure' }, have, h('span', {}, `of ${need} push-ups`)),
-    h('div', { class: 'progress' }, fill), h('p', { class: 'mute', style: 'margin-top:10px' }, text),
+    h('div', { class: 'progress' }, fill), h('p', { class: 'mute', style: 'margin-top:10px' }, text), ...notes.map((n) => h('p', { class: 'note' }, ic('info', 'sm'), n)),
     actions.length ? h('div', { class: 'row' }, actions) : null));
   requestAnimationFrame(() => (fill.style.width = frac * 100 + '%'));
 
@@ -218,21 +220,104 @@ function renderToday() {
     h('button', { class: can ? '' : 'plain', onclick: openVault }, ic('inventory_2', 'sm'), can ? 'Open a chest' : `Vault (${w.chestCost} keys)`));
 }
 
+let achAll = false;
 function renderAch() {
-  const me = state.crew.find((c) => c.name === state.me) || {};
-  const best = me.best || 0;
-  document.getElementById('ach').replaceChildren(...ACH.map((a) => {
-    const on = best >= a.d;
+  const claimed = new Set(state.claimed || []);
+  const list = state.achievements || [];
+  const best = (state.crew.find((c) => c.name === state.me) || {}).best || 0;
+  const nextLocked = list.filter((a) => !claimed.has(a.d)).slice(0, 2);
+  const shown = achAll ? list : list.filter((a) => claimed.has(a.d) || nextLocked.includes(a));
+  document.getElementById('ach').replaceChildren(...shown.map((a) => {
+    const on = claimed.has(a.d);
     return h('div', { class: 'ach ' + (on ? 'on' : 'off') },
       h('div', { class: 'badge' }, ic(on ? a.icon : 'lock', on ? 'fill' : '')),
-      h('div', {}, h('div', { class: 'nm' }, a.name), h('div', { class: 'sub' }, a.text)),
-      h('div', { class: 'state' }, on ? 'Unlocked' : `${a.d - best} day${a.d - best === 1 ? '' : 's'} to go`));
+      h('div', {}, h('div', { class: 'nm' }, a.name), h('div', { class: 'sub' }, `${a.text} Reward: ${rewardText(a.reward)}.`)),
+      h('div', { class: 'state' }, on ? 'Unlocked' : `${Math.max(1, a.d - best)} day${a.d - best === 1 ? '' : 's'} to go`));
   }));
-  // toast once for each newly unlocked achievement
+  document.getElementById('achmore').replaceChildren(h('button', { class: 'ghost', style: 'margin-top:12px', onclick: () => { achAll = !achAll; renderAch(); } }, achAll ? 'Show fewer' : `Show all ${list.length} (${claimed.size} unlocked)`));
+  // one toast for whatever unlocked since you last looked (a friend's approval can unlock one while you are away)
   const key = 'ach:' + state.me;
   let seen = 0; try { seen = Number(localStorage.getItem(key)) || 0; } catch { /* ignore */ }
-  const now = ACH.filter((a) => best >= a.d).length;
-  if (now > seen) { toast(`Achievement unlocked: ${ACH[now - 1].name}`, 'emoji_events'); try { localStorage.setItem(key, now); } catch { /* ignore */ } }
+  const fresh = list.filter((a) => claimed.has(a.d) && a.d > seen);
+  if (fresh.length) {
+    toast(`Achievement unlocked: ${fresh.map((a) => a.name).join(', ')}. You got ${rewardText(fresh.reduce((t, a) => ({ keys: (t.keys || 0) + (a.reward.keys || 0), gems: (t.gems || 0) + (a.reward.gems || 0), passes: (t.passes || 0) + (a.reward.passes || 0) }), {}))}.`, 'emoji_events');
+    try { localStorage.setItem(key, Math.max(...fresh.map((a) => a.d))); } catch { /* ignore */ }
+  }
+}
+
+// ---------- friend review: accept or send back ----------
+function renderReview() {
+  const box = document.getElementById('review');
+  const queue = state.feed.filter((v) => v.review_status === 'pending' && v.name !== state.me && !v.deleted);
+  if (!queue.length) return box.replaceChildren();
+  box.replaceChildren(h('h2', {}, `Waiting for your review (${queue.length})`),
+    h('div', { class: 'rules' }, h('b', {}, 'What counts as a push-up'),
+      h('ul', {}, h('li', {}, 'Body in one straight line, hips not sagging or piked'), h('li', {}, 'Knees off the floor'), h('li', {}, 'Chest goes down until the elbows are about 90 degrees'), h('li', {}, 'Arms fully straight at the top'))),
+    ...queue.map(reviewCard));
+}
+
+function reviewCard(v) {
+  const sure = v.confidence === 'high';
+  let watched = false;
+  const video = h('video', { src: '/media/' + v.id + '#t=0.1', controls: true, preload: 'metadata', playsinline: true });
+  const hint = h('div', { class: 'mute' });
+  const approve = h('button', { onclick: () => send('approve') }, ic('check', 'sm'), sure ? 'Accept' : 'Accept after watching');
+  const reject = h('button', { class: 'plain', onclick: showReject }, ic('undo', 'sm'), 'Send back');
+  const actions = h('div', { class: 'row', style: 'flex-wrap:wrap' }, approve, reject);
+  const sync = () => {
+    approve.disabled = !(sure || watched); reject.disabled = !watched;
+    hint.textContent = watched ? 'Thanks for watching. Your call.' : sure ? 'The app is confident. You can accept right away, or watch it first. To send it back you have to watch it.' : 'The app was not sure about this one. Watch the video to the end before you decide.';
+  };
+  const mark = () => { if (!watched) { watched = true; sync(); } };
+  video.addEventListener('ended', mark);
+  video.addEventListener('timeupdate', () => { if (video.duration && video.currentTime / video.duration >= 0.9) mark(); });
+  async function send(verdict, extra = {}) {
+    try { await post(`/api/videos/${v.id}/review`, { verdict, watched, ...extra }); toast(verdict === 'approve' ? `Accepted ${v.name}'s push-ups.` : `Sent back to ${v.name}.`, verdict === 'approve' ? 'check_circle' : 'undo'); await refresh(); }
+    catch (e) { toast(e.message, 'error'); }
+  }
+  function showReject() {
+    const pick = h('select', { class: 'sel' }, ...Object.entries(state.reviewReasons).filter(([k]) => k !== 'dare' || (v.dares || []).length).map(([k, t]) => h('option', { value: k }, t)));
+    const note = h('input', { type: 'text', maxlength: 140, placeholder: 'Optional note for your friend', style: 'margin:8px 0' });
+    actions.replaceChildren(h('div', { style: 'width:100%' }, h('label', {}, 'Why does it not count?'), pick, note,
+      h('div', { class: 'row' }, h('button', { onclick: () => send('reject', { reason: pick.value, note: note.value }) }, 'Send it back'), h('button', { class: 'ghost', onclick: () => actions.replaceChildren(approve, reject) }, 'Cancel'))));
+  }
+  sync();
+  return h('div', { class: 'card post' },
+    h('div', { class: 'meta' }, h('div', {}, h('b', {}, v.name), h('span', { class: 'mute' }, ' · ' + ago(v.created))), h('span', { class: 'cnt' }, ic('fitness_center', 'sm'), `${v.count} by the app`)),
+    ...(v.dares || []).map((d) => h('div', { class: 'chip' }, ic('redeem', 'sm'), `Dare from ${d.from}: ${d.text}. Check that it was done.`)),
+    video, h('div', { class: 'revbody' }, hint, actions));
+}
+
+// ---------- gem shop: dare a friend ----------
+async function openShop() {
+  const friends = state.crew.filter((c) => c.name !== state.me);
+  if (!friends.length) return toast('Invite a friend first, then you can dare them.', 'person_add');
+  let target = friends[0].name;
+  const body = h('div');
+  const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && veil.remove() });
+  const paint = () => {
+    const t = state.crew.find((c) => c.name === target);
+    const gems = state.wallet.gems;
+    const blocked = t.doneToday ? `${t.name} already finished today.` : t.restedToday ? `${t.name} is resting today.` : null;
+    const buy = async (payload, label) => {
+      if (!confirm(`${label} for ${payload.cost} gems? ${t.name} earns ${Math.floor(payload.cost / 2)} gems if they finish it.`)) return;
+      try { await post('/api/dares', { to: target, day: localDay(), ...payload.req }); toast(`Dare sent to ${target}.`, 'redeem'); await refresh(); paint(); }
+      catch (e) { toast(e.message, 'error'); }
+    };
+    const opt = (label, sub, cost, req) => h('button', { class: 'opt', disabled: !!blocked || gems < cost, onclick: () => buy({ cost, req }, label) }, h('div', {}, h('div', { class: 'nm' }, label), sub ? h('div', { class: 'sub' }, sub) : null), h('span', { class: 'price' }, ic('diamond', 'sm fill'), cost));
+    body.replaceChildren(...[
+      h('div', { class: 'mute' }, 'Pick a friend, then spend gems on a dare.'),
+      h('div', { class: 'friendpick' }, ...friends.map((f) => h('button', { class: f.name === target ? '' : 'plain', onclick: () => { target = f.name; paint(); } }, f.name))),
+      blocked ? h('p', { class: 'note' }, ic('info', 'sm'), blocked) : null,
+      h('h3', { style: 'margin:16px 0 6px' }, 'More push-ups today'),
+      h('div', { class: 'optlist' }, ...state.shop.extras.map((e) => opt(`${e.n} more push-ups`, `${t.name} needs ${t.todayTarget + e.n} today instead of ${t.todayTarget}`, e.cost, { kind: 'extra', n: e.n }))),
+      h('h3', { style: 'margin:16px 0 6px' }, 'Make them do it on video'),
+      h('div', { class: 'optlist' }, ...state.shop.challenges.map((c) => opt(c.text, 'Their reviewer checks it in the video', c.cost, { kind: 'challenge', id: c.id }))),
+      h('div', { class: 'mute', style: 'margin-top:14px' }, `You have ${gems} gems. Dares only last for today. If your friend finishes, they earn half the price back. A rest pass is their way out.`)].filter(Boolean));
+  };
+  veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), h('h3', {}, 'Dare a friend'), body));
+  document.body.append(veil);
+  paint();
 }
 
 async function useRest() {
@@ -254,9 +339,9 @@ function drawWheel(canvas, prizes) {
     c.lineWidth = 4; c.strokeStyle = '#0a0a0a'; c.stroke();
     c.save(); c.translate(R, R); c.rotate(a + sweep / 2); c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillStyle = p.kind === 'pass' ? '#04181c' : '#fff';
-    const glyph = p.kind === 'gems' ? 'diamond' : p.kind === 'keys' ? 'key' : 'bedtime';
-    if (p.kind === 'gems') { c.font = "600 54px 'IBM Plex Sans'"; c.fillText(p.n, 0, -R * 0.74); }
-    c.font = "400 52px 'Material Symbols Rounded'"; c.fillText(glyph, 0, p.kind === 'gems' ? -R * 0.56 : -R * 0.66);
+    const glyph = p.kind === 'gems' ? 'diamond' : p.kind === 'keys' ? 'key' : p.kind === 'title' ? 'workspace_premium' : 'bedtime';
+    if (p.kind === 'gems' || (p.kind === 'keys' && p.n > 1)) { c.font = "600 54px 'IBM Plex Sans'"; c.fillText(p.n, 0, -R * 0.74); }
+    c.font = "400 52px 'Material Symbols Rounded'"; c.fillText(glyph, 0, p.kind === 'gems' || (p.kind === 'keys' && p.n > 1) ? -R * 0.56 : -R * 0.66);
     c.restore();
     a += sweep;
   });
@@ -287,7 +372,7 @@ async function openVault() {
     try {
       const r = await post('/api/spin');
       // find a random point inside the winning slice, then turn the wheel so it stops under the pointer
-      const landed = r.prize.converted ? 'gems-m' : r.prize.id;
+      const landed = r.prize.converted ? (r.prize.note && /title/.test(r.prize.note) ? 'title' : 'pass') : r.prize.id;
       let from = 0; for (const p of prizes) { if (p.id === landed) break; from += p.weight; }
       const slice = prizes.find((p) => p.id === landed);
       const theta = ((from + slice.weight * (0.15 + Math.random() * 0.7)) / 100) * 360;
@@ -295,8 +380,10 @@ async function openVault() {
       canvas.style.transform = `rotate(${rot}deg)`;
       await new Promise((ok) => setTimeout(ok, 5200));
       w = r.wallet; state.wallet = w;
-      win.replaceChildren(ic(r.prize.kind === 'pass' ? 'bedtime' : r.prize.kind === 'keys' ? 'key' : 'diamond', 'fill'), ' ' + (r.prize.kind === 'pass' ? 'A rest pass!' : r.prize.kind === 'keys' ? 'One key back' : `${r.prize.n} gems`));
-      if (r.prize.converted) win.append(h('div', { class: 'mute' }, 'Your pass slots were full, so it paid gems.'));
+      const pz = r.prize;
+      win.replaceChildren(ic(pz.kind === 'pass' ? 'bedtime' : pz.kind === 'keys' ? 'key' : pz.kind === 'title' ? 'workspace_premium' : 'diamond', 'fill'),
+        pz.kind === 'pass' ? ' A rest pass' : pz.kind === 'keys' ? ` ${pz.n} key${pz.n > 1 ? 's' : ''}` : pz.kind === 'title' ? ` New title: ${pz.title}` : ` ${pz.n} gems`);
+      if (pz.note) win.append(h('div', { class: 'mute', style: 'width:100%;font-weight:400;font-size:14px' }, pz.note));
     } catch (e) { win.textContent = e.message; }
     busy = false; paint();
   };
@@ -319,9 +406,9 @@ async function openVault() {
 // ---------- crew + feed ----------
 function renderCrew() {
   document.getElementById('crew').replaceChildren(...state.crew.map((c) => h('div', {},
-    h('div', {}, h('div', { class: 'nm' }, c.name + (c.name === state.me ? ' (you)' : ''),
+    h('div', {}, h('div', { class: 'nm' }, c.name + (c.name === state.me ? ' (you)' : ''), c.title ? h('span', { class: 'ttl' }, ' ' + c.title) : null,
       c.restedToday ? h('span', { class: 'tag-rest' }, 'resting') : c.doneToday ? h('span', { class: 'tag-done' }, 'done') : h('span', { class: 'tag-rest' }, `${c.todayPushups}/${c.todayTarget} today`)),
-      h('div', { class: 'sub' }, `best ${c.best} · ${c.totalPushups} push-ups · ${ACH.filter((a) => c.best >= a.d).length}/${ACH.length} achievements`)),
+      h('div', { class: 'sub' }, `best ${c.best} · ${c.totalPushups} push-ups · ${(state.achievements || []).filter((a) => c.best >= a.d).length}/${(state.achievements || []).length} achievements`)),
     h('div', { class: 'num' }, c.streak, h('small', {}, c.streak === 1 ? 'day' : 'days')))));
 }
 
@@ -346,6 +433,16 @@ function mediaBlock(v) {
     v.name === state.me ? h('a', { href: '/media/' + v.id, download: `pushups-${v.id}.mp4` }, ic('download', 'sm'), 'Download it first') : null), video);
 }
 
+function reviewChips(v) {
+  const out = [];
+  for (const d of v.dares || []) out.push(h('div', { class: 'chip' }, ic('redeem', 'sm'), `Dare from ${d.from}: ${d.text}`));
+  if (v.review_status === 'pending') out.push(h('div', { class: 'chip' }, ic('hourglass_top', 'sm'), v.name === state.me ? 'Waiting for a friend to review. It counts once they accept.' : 'Waiting for a review.'));
+  else if (v.review_status === 'rejected') out.push(h('div', { class: 'chip bad' }, ic('block', 'sm'), `${v.reviewer} sent it back: ${state.reviewReasons[v.review_reason] || 'not accepted'}${v.review_note ? ` ("${v.review_note}")` : ''}. It does not count.`));
+  else if (v.reviewer) out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), `Accepted by ${v.reviewer}`));
+  else if (v.review_reason === 'auto') out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), 'Accepted automatically: the app was sure and no friend looked in 24 hours'));
+  return out.length ? h('div', {}, out) : null;
+}
+
 function renderFeed() {
   const feed = document.getElementById('feed');
   if (!state.feed.length) return feed.replaceChildren(h('div', { class: 'mute' }, state.crew.length > 1 ? 'No videos yet. Be the first.' : 'No videos yet. Invite a friend, then post your first push-ups.'));
@@ -354,7 +451,7 @@ function renderFeed() {
       h('div', {}, h('b', {}, v.name), h('span', { class: 'mute' }, ' · ' + ago(v.created))),
       h('div', { class: 'row' }, h('span', { class: 'cnt' }, ic('fitness_center', 'sm'), v.count),
         v.name === state.me ? h('button', { class: 'danger', title: 'Delete', onclick: async () => { if (confirm('Delete this video?')) { await api('/api/videos/' + v.id, { method: 'DELETE' }); refresh(); } } }, ic('delete', 'sm')) : null)),
-    mediaBlock(v))));
+    reviewChips(v), mediaBlock(v))));
 }
 
 // ---------- uploader + analysis ----------
@@ -424,6 +521,7 @@ function showResult(work, url, { result, duration }, file) {
   const notes = [];
   if (r.count === 0) notes.push(r.confidence === 'no-person' ? 'I could not see a person in this video. Film your whole body in the frame.' : 'I did not see any full push-ups. Make sure your elbows bend and your whole body is in view.');
   if (r.count > 0 && r.confidence !== 'high') notes.push(`Check the video: a second method counted ${r.altCount}.`);
+  if (r.count > 0 && state.crew.length > 1) notes.push('A friend will review it before it counts. Real push-ups: straight body, knees off the floor.');
   if (r.count > 0) {
     const me = state.crew.find((c) => c.name === state.me);
     const total = (me?.todayCount || 0) + r.count, need = me?.todayTarget || 1;
@@ -456,7 +554,8 @@ function showResult(work, url, { result, duration }, file) {
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Upload failed');
       const st = body.streak;
-      if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key. Tomorrow: ${st.streak + 1} push-ups.`, 'key');
+      if (body.status === 'pending') toast('Posted. A friend has to review it before it counts.', 'hourglass_top');
+      else if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key. Tomorrow: ${st.streak + 1} push-ups.`, 'key');
       else toast(st.doneToday ? `Posted. Day ${st.streak} done.` : `Posted. ${st.todayTarget - st.todayCount} more today to keep the streak.`, 'check_circle');
       renderUploader(); refresh();
     } catch (e) { toast(e.message, 'error'); postBtn.disabled = false; postBtn.replaceChildren(ic('send', 'sm'), 'Post to friends'); }
