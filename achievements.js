@@ -2,7 +2,8 @@
 // kind: streak (best streak, days) | total (all approved push-ups) | day (most push-ups in one day)
 //       quests (quests finished) | friends | groups.   id is unique; streak ids equal their day count (kept from the first release).
 // Passes are capped (see rewards.js); extra ones pay gems instead. A "title" reward is shown next to your name.
-const A = (id, kind, at, icon, name, text, reward) => ({ id, kind, at, icon, name, text, reward });
+// d = at: pages opened before the 35-achievement update still read the old field
+const A = (id, kind, at, icon, name, text, reward) => ({ id, kind, at, d: at, icon, name, text, reward });
 export const ACHIEVEMENTS = [
   A(1, 'streak', 1, 'flag', 'Day one', 'Finish your first day.', { keys: 1 }),
   A(2, 'streak', 2, 'bolt', 'Two in a row', 'Finish 2 days in a row.', { gems: 2 }),
