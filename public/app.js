@@ -88,7 +88,7 @@ async function showAuth() {
     inviteToken ? null : h('p', { class: 'mute', style: 'margin-top:12px' }, 'Sign-up is by invite link from a friend.'));
 
   app.replaceChildren(h('div', { class: 'landing' },
-    h('div', { class: 'lnav' }, h('div', { class: 'brand' }, ic('fitness_center'), 'One More'),
+    h('div', { class: 'lnav' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
       h('div', { class: 'row' }, themeButton(), h('a', { class: 'btn', href: '#join', style: 'min-height:38px;padding:7px 16px;font-size:15px' }, inviteToken ? 'Join' : 'Log in'))),
     h('section', { class: 'hero' },
       h('h1', {}, 'One more push-up than yesterday. With friends.'),
@@ -149,7 +149,7 @@ async function refresh(first) {
 
 function renderShell() {
   app.replaceChildren(
-    h('header', { class: 'top' }, h('div', { class: 'brand' }, ic('fitness_center'), 'One More'),
+    h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
       h('div', { class: 'row' }, h('span', { class: 'mute' }, state.me), themeButton(),
         h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
     h('div', { id: 'today' }),

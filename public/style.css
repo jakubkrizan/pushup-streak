@@ -201,3 +201,5 @@ button.opt .price { display: inline-flex; align-items: center; gap: 4px; font-we
 button.opt .price .ms { color: var(--cyan); }
 button.opt:hover:not(:disabled) { border-color: var(--cyan); filter: none; }
 .vault { max-height: calc(100vh - 28px); overflow-y: auto; }
+
+.brand .logo { width: 28px; height: 28px; border-radius: 7px; flex: none; }

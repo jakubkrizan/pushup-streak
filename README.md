@@ -12,7 +12,7 @@ A small private site for you and your friends. Everyone posts one push-up video 
 
 1. Click the button above and sign in to Cloudflare (a free account is enough).
 2. Cloudflare copies this repo to your GitHub, creates the database (D1) and the video storage (KV), and asks you for a **setup code**. Make one up and remember it.
-3. When it finishes, open the address it shows you (`https://pushup-streak.<you>.workers.dev`).
+3. When it finishes, open the address it shows you (`the address it shows`).
 4. Sign up. The first account is the owner and needs the setup code, so nobody else can grab it.
 5. Press **+ Invite a friend** and send them the link. It works once and expires after 7 days. When they sign up you are friends.
 
@@ -118,3 +118,14 @@ Pose estimation by [MediaPipe](https://ai.google.dev/edge/mediapipe) (Apache-2.0
 ## License
 
 MIT
+
+## Own address (no account name in it)
+
+The public site is a Cloudflare Pages project, so its address is `<project>.pages.dev` instead of `<worker>.<account>.workers.dev`. Build and publish with:
+
+```
+sh build-pages.sh
+cd pages && npx wrangler pages deploy --branch main
+```
+
+`pages/wrangler.jsonc` points at the same D1 database and KV namespace. Set the secret once with `npx wrangler pages secret put SETUP_CODE --project-name onemore`. The Worker in `wrangler.jsonc` stays only for the nightly cleanup cron and has no public address.
