@@ -34,7 +34,7 @@ The counting runs on the user's device, so a determined friend could fake a coun
 
 ## Streak rule
 
-A day counts when you post a video with at least 1 counted push-up. Your streak stays alive until the end of today. Miss a whole day and it resets.
+The target grows by one each day: day 1 needs 1 push-up, day 2 needs 2, day 3 needs 3, and so on. All videos you post on the same day add up. Your streak stays alive until the end of today. Miss a day, or fall short of that day's target, and you start again at day 1. Doing more than the target is fine, but tomorrow's target is still just one more than the day count, not one more than what you did.
 
 ## Tests
 

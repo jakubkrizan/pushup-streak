@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { computeStreak } from './streak.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(ROOT, 'data');
@@ -109,18 +110,10 @@ function tooMany(req) {
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
 
-// A day counts when the user posted at least one video with >= 1 counted push-up.
+// Day N of a streak needs N push-ups (see streak.js). Counts from all videos posted that day add up.
 function streakFor(userId, today) {
-  const rows = db.prepare('SELECT DISTINCT day FROM videos WHERE user_id=? AND count>0 ORDER BY day DESC').all(userId);
-  const days = new Set(rows.map((r) => dayToNum(r.day)));
-  const t = dayToNum(today);
-  const doneToday = days.has(t);
-  // streak stays alive until the end of today: start from yesterday if today is not done yet
-  let cur = doneToday ? t : t - 1, streak = 0;
-  while (days.has(cur)) { streak++; cur--; }
-  let best = 0, run = 0, prev = null;
-  for (const d of [...days].sort((a, b) => a - b)) { run = prev !== null && d === prev + 1 ? run + 1 : 1; best = Math.max(best, run); prev = d; }
-  return { streak, best, doneToday, total: days.size };
+  const rows = db.prepare('SELECT day, SUM(count) AS c FROM videos WHERE user_id=? GROUP BY day').all(userId);
+  return computeStreak(new Map(rows.map((r) => [dayToNum(r.day), r.c])), dayToNum(today));
 }
 
 function crewStatus(today, viewerId) {
@@ -128,8 +121,7 @@ function crewStatus(today, viewerId) {
   return db.prepare(`SELECT id, name FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY name`).all(...ids).map((u) => {
     const s = streakFor(u.id, today);
     const t = db.prepare('SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=?').get(u.id).c;
-    const td = db.prepare('SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=? AND day=?').get(u.id, today).c;
-    return { name: u.name, ...s, totalPushups: t, todayPushups: td };
+    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t };
   }).sort((a, b) => b.streak - a.streak || b.totalPushups - a.totalPushups);
 }
 

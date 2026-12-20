@@ -54,6 +54,17 @@ r = await call('/api/invites', { method: 'POST' }, Cc); const t3 = r.b.token;
 r = await call('/api/invite/accept', J({ token: t3 }), A); ok(r.s === 200 && r.b.friend === 'Carol', 'alice accepts carol invite -> friends');
 sC = await state(Cc); ok(sC.crew.some((c) => c.name === 'Alice'), 'carol now sees alice');
 
+// progressive rule: day N needs N push-ups. Carol: 1 yesterday (target 1), then 1 today (target 2)
+r = await up(Cc, day(-1), 1); ok(r.b.streak.streak === 1 && r.b.streak.doneToday, 'carol day 1 (needs 1) done');
+r = await up(Cc, day(0), 1); ok(r.b.streak.streak === 1 && !r.b.streak.doneToday && r.b.streak.todayCount === 1, '1 of 2 today: not done, streak still alive');
+r = await up(Cc, day(0), 1); ok(r.b.streak.streak === 2 && r.b.streak.doneToday, 'two videos add up to 2 -> day 2 done');
+sC = await state(Cc); ok(sC.crew.find((c) => c.name === 'Carol').todayTarget === 2, 'crew board shows target');
+// Dave: first push-up video of 1 today = day 1 done
+r = await call('/api/invites', { method: 'POST' }, A);
+r = await call('/api/signup', J({ name: 'Dave', pin: '7777', invite: r.b.token })); const Dc = r.c;
+r = await up(Dc, day(0), 0); ok(r.b.streak.streak === 0 && r.b.streak.todayTarget === 1, 'zero push-ups: no streak, target 1');
+r = await up(Dc, day(0), 1); ok(r.b.streak.streak === 1 && r.b.streak.doneToday, 'day 1 needs just 1');
+
 // streak rules and misc
 r = await up(A, day(0), 0); ok(r.s === 200 && r.b.streak.streak === 2, '0-count video does not change streak');
 r = await up(A, day(-5), 8); ok(r.s === 400, 'old date rejected');

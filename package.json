@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/counter.test.js"
+    "test": "node test/streak.test.js && node test/counter.test.js"
   }
 }

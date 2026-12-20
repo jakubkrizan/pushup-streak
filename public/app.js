@@ -116,14 +116,15 @@ async function makeInvite() {
 function renderCrew() {
   const me = state.crew.find((c) => c.name === state.me);
   const banner = document.getElementById('banner');
+  const need = me ? me.todayTarget : 1, have = me ? me.todayCount : 0;
   banner.replaceChildren(h('div', { class: 'card', style: 'margin-top:10px' },
     me?.doneToday
-      ? `✅ Today is done: ${me.todayPushups} push-ups. Streak: ${me.streak} day${me.streak === 1 ? '' : 's'}.`
-      : me?.streak ? `🔥 Your ${me.streak}-day streak ends tonight. Send a push-up video to keep it.` : 'No streak yet. Send a push-up video today to start one.'));
+      ? `✅ Day ${me.streak} done: ${have} push-ups (needed ${need}). Tomorrow you need ${me.streak + 1}.`
+      : `${me?.streak ? `🔥 Day ${need} of your streak. ` : 'Start your streak: '}Do ${need} push-up${need === 1 ? '' : 's'} today${have ? ` (${have} so far, ${need - have} to go)` : ''}.${me?.streak ? ' Your streak ends tonight if you miss it.' : ''}`));
   document.getElementById('crew').replaceChildren(...state.crew.map((c) => h('div', { class: 'member' + (c.name === state.me ? ' me' : '') },
     h('div', { class: 'nm' }, c.name),
     h('div', { class: 'fire' }, '🔥 ' + c.streak, h('small', {}, ' day' + (c.streak === 1 ? '' : 's'))),
-    h('span', { class: 'pill ' + (c.doneToday ? 'done' : 'todo') }, c.doneToday ? `done · ${c.todayPushups}` : 'not yet today'),
+    h('span', { class: 'pill ' + (c.doneToday ? 'done' : 'todo') }, c.doneToday ? `done · ${c.todayPushups}/${c.todayTarget}` : `${c.todayPushups}/${c.todayTarget} today`),
     h('div', { class: 'mute', style: 'margin-top:6px;font-size:12px' }, `best ${c.best} · ${c.totalPushups} total`))));
 }
 
@@ -200,7 +201,13 @@ function showResult(work, url, { result, duration }, file) {
   const notes = [];
   if (r.count === 0) notes.push(r.confidence === 'no-person' ? 'I could not see a person in this video. Film your whole body in the frame.' : 'I did not see any full push-ups. Make sure your elbows bend and your whole body is in view.');
   if (r.count > 0 && r.confidence !== 'high') notes.push(`Check the video: a second method counted ${r.altCount}.`);
-  if (r.count > 0) notes.push('Posted videos with at least 1 push-up keep your streak alive.');
+  if (r.count > 0) {
+    const me = state.crew.find((c) => c.name === state.me);
+    const total = (me?.todayCount || 0) + r.count, need = me?.todayTarget || 1;
+    notes.push(me?.doneToday ? `Today's target of ${need} is already done. This adds to your total.`
+      : total >= need ? `That reaches today's target of ${need}, so it keeps your streak (day ${need}).`
+      : `Today's target is ${need}. With this you'd have ${total}, so you still need ${need - total} more today.`);
+  }
   work.replaceChildren(
     h('div', { class: 'result' }, h('div', { class: 'big' }, r.count), h('div', {}, h('div', {}, 'push-ups counted'), conf),
       h('div', { style: 'margin-left:auto' }, h('div', { class: 'row' }, redo, post))),
@@ -215,7 +222,8 @@ function showResult(work, url, { result, duration }, file) {
       const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type || 'video/mp4' }, body: file });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Upload failed');
-      toast(`Posted! 🔥 Streak: ${body.streak.streak} day${body.streak.streak === 1 ? '' : 's'}`);
+      const st = body.streak;
+      toast(st.doneToday ? `Posted! Day ${st.streak} done 🔥 Tomorrow: ${st.streak + 1} push-ups` : `Posted. ${st.todayTarget - st.todayCount} more today to keep the streak.`);
       renderUploader(); refresh();
     } catch (e) { toast(e.message); post.disabled = false; post.textContent = 'Post to friends'; }
   };
