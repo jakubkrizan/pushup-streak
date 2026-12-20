@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Push-up counter benchmark</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <h1>Accuracy bench</h1>
+  <p class="mute">Drop several push-up videos filmed from different angles. Type the true rep count you counted by eye, and the app shows how close the network gets. Nothing is uploaded.</p>
+  <div class="drop" id="drop">Drop videos here or click to choose<input id="file" type="file" accept="video/*" multiple style="display:none"></div>
+  <div id="rows" style="margin-top:14px"></div>
+  <div id="sum" class="card" style="margin-top:14px;display:none"></div>
+</div>
+<script type="module">
+import { loadVideo, analyzeVideo } from './analyze.js';
+const rows = document.getElementById('rows'), sum = document.getElementById('sum');
+const drop = document.getElementById('drop'), file = document.getElementById('file');
+drop.onclick = () => file.click();
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); add([...e.dataTransfer.files]); };
+file.onchange = () => add([...file.files]);
+const results = [];
+function summary() {
+  const done = results.filter((r) => r.expected != null && r.got != null);
+  if (!done.length) return;
+  const exact = done.filter((r) => r.got === r.expected).length;
+  const w1 = done.filter((r) => Math.abs(r.got - r.expected) <= 1).length;
+  sum.style.display = '';
+  sum.textContent = `Exact: ${exact}/${done.length} · within ±1: ${w1}/${done.length}`;
+}
+async function add(files) {
+  for (const f of files.filter((f) => f.type.startsWith('video/'))) {
+    const rec = { name: f.name, got: null, expected: null }; results.push(rec);
+    const exp = document.createElement('input'); exp.type = 'tel'; exp.placeholder = 'true count'; exp.style.cssText = 'width:110px;margin:0';
+    exp.oninput = () => { rec.expected = exp.value === '' ? null : Number(exp.value); summary(); };
+    const out = document.createElement('span'); out.className = 'mute'; out.textContent = 'analysing…';
+    const row = document.createElement('div'); row.className = 'card row between'; row.style.marginBottom = '8px';
+    const nm = document.createElement('div'); nm.textContent = f.name;
+    const right = document.createElement('div'); right.className = 'row'; right.append(out, exp);
+    row.append(nm, right); rows.append(row);
+    try {
+      const v = await loadVideo(URL.createObjectURL(f));
+      const { result } = await analyzeVideo(v, { onProgress: ({ k, total }) => (out.textContent = `analysing ${Math.round((k / total) * 100)}%`) });
+      rec.got = result.count;
+      out.textContent = `counted ${result.count} (${result.confidence})`; out.style.color = '#ff7a1a';
+      summary();
+    } catch (e) { out.textContent = e.message; }
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,245 @@
+import { loadModel, loadVideo, analyzeVideo, DrawingUtils, PoseLandmarker } from './analyze.js';
+
+const app = document.getElementById('app');
+
+// ---------- tiny helpers ----------
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { credentials: 'same-origin', ...opts });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) { const err = new Error(body.error || 'Request failed'); err.status = r.status; throw err; }
+  return body;
+};
+const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const inviteToken = new URLSearchParams(location.search).get('invite');
+const clearInvite = () => history.replaceState(null, '', location.pathname);
+function toast(msg) { const t = h('div', { class: 'toast' }, msg); document.body.append(t); setTimeout(() => t.remove(), 3500); }
+function ago(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'just now'; if (m < 60) return `${m} min ago`;
+  const hr = Math.round(m / 60); if (hr < 24) return `${hr} h ago`;
+  return `${Math.round(hr / 24)} d ago`;
+}
+
+// ---------- auth screen ----------
+async function showAuth() {
+  let mode = inviteToken ? 'join' : 'login';
+  let inviter = null;
+  if (inviteToken) { try { inviter = (await api('/api/invite/' + inviteToken)).inviter; } catch (e) { inviter = null; } }
+  const msg = h('div', { class: 'err' });
+  const name = h('input', { type: 'text', autocomplete: 'username', maxlength: 20 });
+  const pin = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'current-password', maxlength: 12 });
+  const go = h('button', { style: 'width:100%' }, 'Log in');
+  const tLogin = h('button', {}, 'Log in');
+  const tJoin = h('button', {}, 'Sign up');
+  const setMode = (m) => {
+    mode = m; tLogin.className = m === 'login' ? 'on' : ''; tJoin.className = m === 'join' ? 'on' : '';
+    go.textContent = m === 'join' ? 'Create account' : 'Log in'; msg.textContent = '';
+  };
+  tLogin.onclick = () => setMode('login'); tJoin.onclick = () => setMode('join');
+  const submit = async () => {
+    msg.textContent = ''; go.disabled = true;
+    try {
+      await api(mode === 'join' ? '/api/signup' : '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.value, pin: pin.value, invite: mode === 'join' ? inviteToken : undefined }) });
+      boot();
+    } catch (e) { msg.textContent = e.message; } finally { go.disabled = false; }
+  };
+  go.onclick = submit;
+  pin.addEventListener('keydown', (e) => e.key === 'Enter' && submit());
+  app.replaceChildren(h('div', { class: 'auth' },
+    h('h1', {}, '💪 Push-up Streak'),
+    h('div', { class: 'mute' }, 'One push-up video a day. Keep the streak alive.'),
+    inviteToken ? h('div', { class: 'card', style: 'margin-top:14px' }, inviter ? `🤝 ${inviter} invited you. Sign up (or log in) and you'll be friends.` : 'This invite link is expired or was already used.') : null,
+    h('div', { class: 'tabs' }, tLogin, tJoin),
+    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, msg, go)));
+  setMode(mode);
+}
+
+// ---------- main screen ----------
+let state = null;
+let analysis = null; // { file, result, duration, frames }
+
+async function boot() {
+  try { await api('/api/me'); } catch { return showAuth(); }
+  if (inviteToken) {
+    try { const r = await api('/api/invite/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: inviteToken }) }); setTimeout(() => toast(`You and ${r.friend} are now friends 🤝`), 300); }
+    catch (e) { if (!/already used|expired|own invite/.test(e.message) || /own invite/.test(e.message)) setTimeout(() => toast(e.message), 300); }
+    clearInvite();
+  }
+  await refresh(true);
+}
+
+async function refresh(first) {
+  state = await api('/api/state?today=' + localDay());
+  if (first) renderShell();
+  renderCrew(); renderFeed();
+}
+
+function renderShell() {
+  app.replaceChildren(
+    h('header', { class: 'top' }, h('h1', {}, '💪 Push-up Streak'),
+      h('div', { class: 'row' }, h('span', { class: 'mute' }, state.me),
+        h('button', { class: 'ghost', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, 'Log out'))),
+    h('div', { id: 'banner' }),
+    h('div', { class: 'row between', style: 'margin-top:28px' }, h('h2', { style: 'margin:0' }, 'You & your friends'), h('button', { class: 'ghost', onclick: makeInvite }, '+ Invite a friend')),
+    h('div', { id: 'invite' }),
+    h('div', { id: 'crew', class: 'crew', style: 'margin-top:10px' }),
+    h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' }),
+    h('h2', {}, 'Feed'), h('div', { id: 'feed' }));
+  renderUploader();
+}
+
+async function makeInvite() {
+  const box = document.getElementById('invite');
+  try {
+    const { token, days } = await api('/api/invites', { method: 'POST' });
+    const link = `${location.origin}/?invite=${token}`;
+    const field = h('input', { type: 'text', readonly: true, value: link, style: 'margin:0' });
+    const copy = h('button', {}, 'Copy');
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(link); } catch { field.select(); document.execCommand('copy'); } copy.textContent = 'Copied ✓'; };
+    box.replaceChildren(h('div', { class: 'card', style: 'margin-top:10px' },
+      h('div', { class: 'mute', style: 'margin-bottom:8px' }, `Send this link to one friend. It works once and expires in ${days} days. When they sign up you're friends.`),
+      h('div', { class: 'row' }, field, copy)));
+    field.select();
+  } catch (e) { toast(e.message); }
+}
+
+function renderCrew() {
+  const me = state.crew.find((c) => c.name === state.me);
+  const banner = document.getElementById('banner');
+  banner.replaceChildren(h('div', { class: 'card', style: 'margin-top:10px' },
+    me?.doneToday
+      ? `✅ Today is done: ${me.todayPushups} push-ups. Streak: ${me.streak} day${me.streak === 1 ? '' : 's'}.`
+      : me?.streak ? `🔥 Your ${me.streak}-day streak ends tonight. Send a push-up video to keep it.` : 'No streak yet. Send a push-up video today to start one.'));
+  document.getElementById('crew').replaceChildren(...state.crew.map((c) => h('div', { class: 'member' + (c.name === state.me ? ' me' : '') },
+    h('div', { class: 'nm' }, c.name),
+    h('div', { class: 'fire' }, '🔥 ' + c.streak, h('small', {}, ' day' + (c.streak === 1 ? '' : 's'))),
+    h('span', { class: 'pill ' + (c.doneToday ? 'done' : 'todo') }, c.doneToday ? `done · ${c.todayPushups}` : 'not yet today'),
+    h('div', { class: 'mute', style: 'margin-top:6px;font-size:12px' }, `best ${c.best} · ${c.totalPushups} total`))));
+}
+
+function renderFeed() {
+  const feed = document.getElementById('feed');
+  if (!state.feed.length) return feed.replaceChildren(h('div', { class: 'mute' }, state.crew.length > 1 ? 'No videos yet. Be the first.' : 'No videos yet. Invite a friend, then post your first push-ups.'));
+  feed.replaceChildren(...state.feed.map((v) => h('div', { class: 'card post' },
+    h('div', { class: 'meta' },
+      h('div', {}, h('b', {}, v.name), h('span', { class: 'mute' }, ' · ' + ago(v.created))),
+      h('div', { class: 'row' }, h('span', { class: 'cnt' }, v.count + ' push-ups'),
+        v.name === state.me ? h('button', { class: 'danger', onclick: async () => { if (confirm('Delete this video?')) { await api('/api/videos/' + v.id, { method: 'DELETE' }); refresh(); } } }, 'Delete') : null)),
+    h('video', { src: '/media/' + v.id, controls: true, preload: 'metadata', playsinline: true }))));
+}
+
+// ---------- uploader + analysis ----------
+function renderUploader() {
+  const box = document.getElementById('uploader');
+  const input = h('input', { type: 'file', accept: 'video/*', style: 'display:none' });
+  const drop = h('div', { class: 'drop', onclick: () => input.click() }, 'Tap to choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:6px' }, 'MP4 / MOV / WebM, up to 300 MB. Film your whole body from any side.'));
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) start(e.dataTransfer.files[0]); });
+  input.onchange = () => input.files[0] && start(input.files[0]);
+  box.replaceChildren(h('div', { class: 'card' }, drop, input, h('div', { id: 'work' })));
+}
+
+async function start(file) {
+  const work = document.getElementById('work');
+  if (!file.type.startsWith('video/')) return toast('Please choose a video file.');
+  if (file.size > 300 * 1024 * 1024) return toast('Video is over 300 MB.');
+  analysis = null;
+  const url = URL.createObjectURL(file);
+  const status = h('div', { class: 'mute', style: 'margin-top:12px' }, 'Loading the pose network (first time takes a few seconds)…');
+  const fill = h('div'); const bar = h('div', { class: 'bar' }, fill);
+  work.replaceChildren(status, bar);
+  try {
+    await loadModel();
+    const video = await loadVideo(url);
+    const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, video, canvas);
+    video.muted = true; video.controls = false;
+    const live = h('div', { class: 'big' }, '0');
+    work.replaceChildren(stage, bar, h('div', { class: 'result' }, live, h('div', { class: 'mute' }, 'push-ups so far')), status);
+    const ctx = canvas.getContext('2d'); const draw = new DrawingUtils(ctx);
+    video.pause();
+    status.textContent = 'Watching your video…';
+    const out = await analyzeVideo(video, {
+      onProgress: ({ k, total, frame, live: n }) => {
+        fill.style.width = ((k + 1) / total) * 100 + '%';
+        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#ff7a1a', lineWidth: 4 }); draw.drawLandmarks(frame.i, { color: '#fff', radius: 3 }); }
+        if (n !== undefined) live.textContent = n;
+      },
+    });
+    analysis = { file, ...out };
+    showResult(work, url, out, file);
+  } catch (e) {
+    work.replaceChildren(h('div', { class: 'err', style: 'margin-top:12px' }, e.message || 'Could not analyse this video.'));
+  }
+}
+
+const CONF_TEXT = {
+  high: 'Confident count', medium: 'Fairly confident', low: 'Not sure, check it',
+  'no-person': 'No person found', 'no-pushups': 'No push-ups found', none: 'No push-ups found',
+};
+
+function showResult(work, url, { result, duration }, file) {
+  const r = result;
+  const post = h('button', {}, 'Post to friends');
+  const redo = h('button', { class: 'ghost', onclick: renderUploader }, 'Choose another');
+  const preview = h('video', { src: url, controls: true, playsinline: true, style: 'width:100%;max-height:50vh;background:#000;border-radius:12px;margin-top:12px' });
+  const graph = h('canvas', { class: 'graph' });
+  const conf = h('span', { class: 'conf ' + (r.confidence === 'none' ? 'none' : r.confidence) }, CONF_TEXT[r.confidence] || '');
+  const notes = [];
+  if (r.count === 0) notes.push(r.confidence === 'no-person' ? 'I could not see a person in this video. Film your whole body in the frame.' : 'I did not see any full push-ups. Make sure your elbows bend and your whole body is in view.');
+  if (r.count > 0 && r.confidence !== 'high') notes.push(`Check the video: a second method counted ${r.altCount}.`);
+  if (r.count > 0) notes.push('Posted videos with at least 1 push-up keep your streak alive.');
+  work.replaceChildren(
+    h('div', { class: 'result' }, h('div', { class: 'big' }, r.count), h('div', {}, h('div', {}, 'push-ups counted'), conf),
+      h('div', { style: 'margin-left:auto' }, h('div', { class: 'row' }, redo, post))),
+    h('div', { class: 'mute', style: 'margin-top:8px' }, notes.join(' ')),
+    graph, preview);
+  requestAnimationFrame(() => drawGraph(graph, r));
+  post.disabled = r.count === 0;
+  post.onclick = async () => {
+    post.disabled = true; post.textContent = 'Uploading…';
+    try {
+      const q = new URLSearchParams({ day: localDay(), count: r.count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
+      const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type || 'video/mp4' }, body: file });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Upload failed');
+      toast(`Posted! 🔥 Streak: ${body.streak.streak} day${body.streak.streak === 1 ? '' : 's'}`);
+      renderUploader(); refresh();
+    } catch (e) { toast(e.message); post.disabled = false; post.textContent = 'Post to friends'; }
+  };
+}
+
+function drawGraph(canvas, r) {
+  const dpr = devicePixelRatio || 1;
+  const W = (canvas.width = canvas.clientWidth * dpr), H = (canvas.height = canvas.clientHeight * dpr);
+  const g = canvas.getContext('2d'); g.scale(1, 1);
+  const s = r.series.filter((v) => v != null);
+  if (s.length < 2) return;
+  const lo = Math.min(...s), hi = Math.max(...s), pad = 10 * dpr;
+  const X = (i) => pad + (i / (r.series.length - 1)) * (W - 2 * pad);
+  const Y = (v) => H - pad - ((v - lo) / (hi - lo || 1)) * (H - 2 * pad);
+  g.strokeStyle = '#ff7a1a'; g.lineWidth = 2 * dpr; g.beginPath();
+  let pen = false;
+  r.series.forEach((v, i) => { if (v == null) { pen = false; return; } pen ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); pen = true; });
+  g.stroke();
+  g.fillStyle = '#35d07f';
+  r.reps.forEach((rep, n) => {
+    const i = Math.round((rep.t - r.t0) * r.fps); const v = r.series[i]; if (v == null) return;
+    g.beginPath(); g.arc(X(i), Y(v), 5 * dpr, 0, 7); g.fill();
+    g.fillStyle = '#fff'; g.font = `${11 * dpr}px system-ui`; g.fillText(n + 1, X(i) - 3 * dpr, Y(v) + 18 * dpr); g.fillStyle = '#35d07f';
+  });
+}
+
+boot();
