@@ -38,21 +38,26 @@ async function showAuth() {
   let mode = inviteToken ? 'join' : 'login';
   let inviter = null;
   if (inviteToken) { try { inviter = (await api('/api/invite/' + inviteToken)).inviter; } catch (e) { inviter = null; } }
+  let status = {};
+  try { status = await api('/api/status'); } catch { /* older self-hosted server */ }
   const msg = h('div', { class: 'err' });
   const name = h('input', { type: 'text', autocomplete: 'username', maxlength: 20 });
   const pin = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'current-password', maxlength: 12 });
+  const setup = h('input', { type: 'password', autocomplete: 'off' });
+  const setupWrap = h('div', { style: 'display:none' }, h('label', {}, 'Setup code (set by whoever deployed this app)'), setup);
   const go = h('button', { style: 'width:100%' }, 'Log in');
   const tLogin = h('button', {}, 'Log in');
   const tJoin = h('button', {}, 'Sign up');
   const setMode = (m) => {
     mode = m; tLogin.className = m === 'login' ? 'on' : ''; tJoin.className = m === 'join' ? 'on' : '';
+    setupWrap.style.display = m === 'join' && status.needsSetupCode && !inviteToken ? '' : 'none';
     go.textContent = m === 'join' ? 'Create account' : 'Log in'; msg.textContent = '';
   };
   tLogin.onclick = () => setMode('login'); tJoin.onclick = () => setMode('join');
   const submit = async () => {
     msg.textContent = ''; go.disabled = true;
     try {
-      await api(mode === 'join' ? '/api/signup' : '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.value, pin: pin.value, invite: mode === 'join' ? inviteToken : undefined }) });
+      await api(mode === 'join' ? '/api/signup' : '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.value, pin: pin.value, invite: mode === 'join' ? inviteToken : undefined, setup: setup.value }) });
       boot();
     } catch (e) { msg.textContent = e.message; } finally { go.disabled = false; }
   };
@@ -61,7 +66,7 @@ async function showAuth() {
   const authCard = h('div', { class: 'auth', id: 'join' },
     inviteToken ? h('div', { class: 'card invite' }, inviter ? `🤝 ${inviter} invited you. Sign up (or log in) and you'll be friends.` : 'This invite link is expired or was already used.') : null,
     h('div', { class: 'tabs' }, tLogin, tJoin),
-    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, msg, go),
+    h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, setupWrap, msg, go),
     inviteToken ? null : h('p', { class: 'mute', style: 'text-align:center;margin-top:12px;font-size:13px' }, 'New here? Sign-up is by invite link from a friend, or you can host your own copy: it is free and open source.'));
   app.replaceChildren(h('div', { class: 'landing' },
     h('section', { class: 'hero' },

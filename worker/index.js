@@ -1,0 +1,235 @@
+// Push-up Streak on Cloudflare: Worker + D1 (database) + R2 (videos) + static assets (public/).
+// Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
+import { computeStreak } from '../streak.js';
+
+const MAX_BYTES = 100 * 1024 * 1024; // Workers request bodies are capped at 100 MB on the free plan
+const SESSION_DAYS = 90;
+const INVITE_DAYS = 7;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT, duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS videos_user_day ON videos(user_id, day)`,
+  `CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, inviter_id INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS friends (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b), CHECK (a < b))`,
+  `CREATE TABLE IF NOT EXISTS attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)`,
+];
+let schemaReady = null;
+const ensureSchema = (db) => (schemaReady ??= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { schemaReady = null; throw e; }));
+
+// ---------- small helpers ----------
+const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+const fail = (status, msg) => json({ error: msg }, status);
+const iters = (env) => Math.min(100000, Math.max(1000, Number(env.PBKDF2_ITERATIONS) || 100000));
+const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (s) => Uint8Array.from(s.match(/../g) || [], (h) => parseInt(h, 16));
+const randomHex = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
+
+async function hashPin(pin, saltHex, iterations = 100000) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pin)), 'PBKDF2', false, ['deriveBits']);
+  // Workers allow at most 100000 PBKDF2 iterations. Lower it with the PBKDF2_ITERATIONS variable if a free plan hits the CPU limit.
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations }, key, 256);
+  return hex(new Uint8Array(bits));
+}
+function sameHex(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+const cookies = (req) => Object.fromEntries((req.headers.get('cookie') || '').split(';').map((c) => c.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+const bodyJson = async (req) => { try { return await req.json(); } catch { return {}; } };
+
+const first = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
+const all = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
+const run = (db, sql, ...args) => db.prepare(sql).bind(...args).run();
+
+async function authUser(req, db) {
+  const tok = cookies(req).sid;
+  if (!tok) return null;
+  const row = await first(db, 'SELECT u.id, u.name, s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', tok);
+  return row && row.expires > Date.now() ? { id: row.id, name: row.name } : null;
+}
+async function startSession(db, userId) {
+  const token = randomHex(24);
+  await run(db, 'INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)', token, userId, Date.now() + SESSION_DAYS * 864e5);
+  return { 'Set-Cookie': `sid=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}` };
+}
+async function tooMany(req, db) {
+  const ip = req.headers.get('CF-Connecting-IP') || 'local';
+  const now = Date.now();
+  await run(db, 'DELETE FROM attempts WHERE ts < ?', now - 10 * 60_000);
+  await run(db, 'INSERT INTO attempts(ip,ts) VALUES(?,?)', ip, now);
+  return (await first(db, 'SELECT COUNT(*) c FROM attempts WHERE ip=?', ip)).c > 20;
+}
+
+const userCount = async (db) => (await first(db, 'SELECT COUNT(*) c FROM users')).c;
+async function makeFriends(db, x, y) {
+  if (x !== y) await run(db, 'INSERT OR IGNORE INTO friends(a,b) VALUES(?,?)', Math.min(x, y), Math.max(x, y));
+}
+const friendIds = async (db, id) => (await all(db, 'SELECT CASE WHEN a=?1 THEN b ELSE a END AS f FROM friends WHERE a=?1 OR b=?1', id)).map((r) => r.f);
+async function validInvite(db, token) {
+  const inv = await first(db, 'SELECT i.*, u.name AS inviter FROM invites i JOIN users u ON u.id=i.inviter_id WHERE token=?', String(token || ''));
+  return inv && inv.used_by == null && inv.expires > Date.now() ? inv : null;
+}
+
+async function streakFor(db, userId, today) {
+  const rows = await all(db, 'SELECT day, SUM(count) AS c FROM videos WHERE user_id=? GROUP BY day', userId);
+  return computeStreak(new Map(rows.map((r) => [dayToNum(r.day), r.c])), dayToNum(today));
+}
+async function crewStatus(db, viewerId, today) {
+  const ids = [viewerId, ...(await friendIds(db, viewerId))];
+  const users = await all(db, `SELECT id, name FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY name`, ...ids);
+  const out = await Promise.all(users.map(async (u) => {
+    const s = await streakFor(db, u.id, today);
+    const t = (await first(db, 'SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=?', u.id)).c;
+    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t };
+  }));
+  return out.sort((a, b) => b.streak - a.streak || b.totalPushups - a.totalPushups);
+}
+
+// ---------- the Worker ----------
+export default {
+  async fetch(req, env) {
+    try {
+      const db = env.DB;
+      await ensureSchema(db);
+      const url = new URL(req.url);
+      const p = url.pathname;
+      const m = req.method;
+
+      if (m === 'GET' && p === '/api/status') {
+        const firstRun = (await userCount(db)) === 0;
+        return json({ firstRun, needsSetupCode: firstRun && !!env.SETUP_CODE });
+      }
+
+      if (m === 'POST' && p === '/api/signup') {
+        if (await tooMany(req, db)) return fail(429, 'Too many attempts, try again in a few minutes.');
+        const { name, pin, invite, setup } = await bodyJson(req);
+        const inv = invite ? await validInvite(db, invite) : null;
+        if (invite && !inv) return fail(400, 'This invite link is expired or was already used.');
+        if (!inv) {
+          const firstRun = (await userCount(db)) === 0;
+          if (!firstRun && env.OPEN_SIGNUP !== '1') return fail(403, 'Sign-up is by invite only. Ask a friend for an invite link.');
+          if (firstRun && env.SETUP_CODE && String(setup || '') !== env.SETUP_CODE) return fail(403, 'Wrong setup code.');
+        }
+        if (!/^[\w .-]{2,20}$/.test(name || '')) return fail(400, 'Name: 2-20 letters, numbers or spaces.');
+        if (!/^\d{4,12}$/.test(String(pin || ''))) return fail(400, 'PIN: 4-12 digits.');
+        if (await first(db, 'SELECT 1 FROM users WHERE name=?', name.trim())) return fail(409, 'That name is taken.');
+        const salt = randomHex(16);
+        const r = await run(db, 'INSERT INTO users(name,salt,hash,created) VALUES(?,?,?,?)', name.trim(), salt, await hashPin(pin, salt, iters(env)), Date.now());
+        const uid = r.meta.last_row_id;
+        if (inv) { await makeFriends(db, uid, inv.inviter_id); await run(db, 'UPDATE invites SET used_by=? WHERE token=?', uid, inv.token); }
+        return json({ ok: true, name: name.trim() }, 200, await startSession(db, uid));
+      }
+
+      if (m === 'POST' && p === '/api/login') {
+        if (await tooMany(req, db)) return fail(429, 'Too many attempts, try again in a few minutes.');
+        const { name, pin } = await bodyJson(req);
+        const u = await first(db, 'SELECT * FROM users WHERE name=?', String(name || '').trim());
+        if (!u || !sameHex(await hashPin(pin, u.salt, iters(env)), u.hash)) return fail(401, 'Wrong name or PIN.');
+        return json({ ok: true, name: u.name }, 200, await startSession(db, u.id));
+      }
+
+      if (m === 'POST' && p === '/api/logout') {
+        const tok = cookies(req).sid;
+        if (tok) await run(db, 'DELETE FROM sessions WHERE token=?', tok);
+        return json({ ok: true }, 200, { 'Set-Cookie': 'sid=; Path=/; Max-Age=0' });
+      }
+
+      const prev = /^\/api\/invite\/([\w-]+)$/.exec(p);
+      if (m === 'GET' && prev) {
+        const inv = await validInvite(db, prev[1]);
+        return inv ? json({ inviter: inv.inviter }) : fail(404, 'This invite link is expired or was already used.');
+      }
+
+      // everything below needs a login (videos too, so only friends can watch them)
+      if (!(p.startsWith('/api/') || p.startsWith('/media/'))) return env.ASSETS.fetch(req);
+      const user = await authUser(req, db);
+      if (!user) return fail(401, 'Please log in.');
+
+      if (m === 'POST' && p === '/api/invites') {
+        const token = randomHex(16);
+        await run(db, 'INSERT INTO invites(token,inviter_id,created,expires) VALUES(?,?,?,?)', token, user.id, Date.now(), Date.now() + INVITE_DAYS * 864e5);
+        return json({ token, days: INVITE_DAYS });
+      }
+
+      if (m === 'POST' && p === '/api/invite/accept') {
+        const { token } = await bodyJson(req);
+        const inv = await validInvite(db, token);
+        if (!inv) return fail(400, 'This invite link is expired or was already used.');
+        if (inv.inviter_id === user.id) return fail(400, 'That is your own invite link. Send it to a friend.');
+        await makeFriends(db, user.id, inv.inviter_id);
+        await run(db, 'UPDATE invites SET used_by=? WHERE token=?', user.id, inv.token);
+        return json({ ok: true, friend: inv.inviter });
+      }
+
+      if (m === 'GET' && p === '/api/me') return json({ name: user.name });
+
+      if (m === 'GET' && p === '/api/state') {
+        const today = url.searchParams.get('today');
+        if (!DAY_RE.test(today || '')) return fail(400, 'bad day');
+        const ids = [user.id, ...(await friendIds(db, user.id))];
+        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created
+          FROM videos v JOIN users u ON u.id=v.user_id WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
+        return json({ me: user.name, crew: await crewStatus(db, user.id, today), feed });
+      }
+
+      if (m === 'POST' && p === '/api/videos') {
+        const day = url.searchParams.get('day');
+        const count = Number(url.searchParams.get('count'));
+        const duration = Number(url.searchParams.get('duration')) || null;
+        const method = (url.searchParams.get('method') || '').slice(0, 20);
+        const confidence = (url.searchParams.get('confidence') || '').slice(0, 10);
+        const mime = String(req.headers.get('content-type') || '').split(';')[0];
+        const len = Number(req.headers.get('content-length') || 0);
+        if (!DAY_RE.test(day || '') || Math.abs(dayToNum(day) - dayToNum(new Date().toISOString().slice(0, 10))) > 1) return fail(400, 'Bad date.');
+        if (!Number.isInteger(count) || count < 0 || count > 500) return fail(400, 'Bad count.');
+        if (!/^video\/[\w.+-]+$/.test(mime)) return fail(400, 'Send a video file.');
+        if (!len || len > MAX_BYTES || !req.body) return fail(413, `Video must be under ${MAX_BYTES / 1048576} MB.`);
+        const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
+        const key = randomHex(12) + ext;
+        const obj = await env.VIDEOS.put(key, req.body, { httpMetadata: { contentType: mime } });
+        if (obj.size !== len) { await env.VIDEOS.delete(key); return fail(400, 'Upload incomplete.'); }
+        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created) VALUES(?,?,?,?,?,?,?,?,?)',
+          user.id, day, count, method, confidence, duration, key, mime, Date.now());
+        return json({ ok: true, id: r.meta.last_row_id, streak: await streakFor(db, user.id, day) });
+      }
+
+      const del = /^\/api\/videos\/(\d+)$/.exec(p);
+      if (m === 'DELETE' && del) {
+        const v = await first(db, 'SELECT file, user_id FROM videos WHERE id=?', Number(del[1]));
+        if (!v || v.user_id !== user.id) return fail(404, 'not found');
+        await run(db, 'DELETE FROM videos WHERE id=?', Number(del[1]));
+        await env.VIDEOS.delete(v.file);
+        return json({ ok: true });
+      }
+
+      const media = /^\/media\/(\d+)$/.exec(p);
+      if (m === 'GET' && media) {
+        const v = await first(db, 'SELECT file, mime, user_id FROM videos WHERE id=?', Number(media[1]));
+        if (!v) return fail(404, 'not found');
+        if (v.user_id !== user.id && !(await friendIds(db, user.id)).includes(v.user_id)) return fail(404, 'not found');
+        const obj = await env.VIDEOS.get(v.file, { range: req.headers });
+        if (!obj) return fail(404, 'file missing');
+        const h = new Headers({ 'Content-Type': v.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600' });
+        if (obj.range) {
+          const { offset = 0, length = obj.size - (obj.range.offset || 0) } = obj.range;
+          h.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${obj.size}`);
+          h.set('Content-Length', String(length));
+          return new Response(obj.body, { status: 206, headers: h });
+        }
+        h.set('Content-Length', String(obj.size));
+        return new Response(obj.body, { headers: h });
+      }
+
+      return fail(404, 'not found');
+    } catch (e) {
+      console.error(e);
+      return fail(500, 'Server error.');
+    }
+  },
+};

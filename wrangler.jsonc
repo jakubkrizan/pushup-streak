@@ -1,0 +1,17 @@
+{
+  // Cloudflare deployment. D1 (database) and R2 (video storage) are created automatically on first deploy.
+  "name": "pushup-streak",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/media/*"]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "pushup-streak-db" }],
+  "r2_buckets": [{ "binding": "VIDEOS", "bucket_name": "pushup-streak-videos" }],
+  // Whoever deploys must choose a setup code. It protects the owner account: the very first sign-up
+  // needs it, so a stranger who finds the URL first cannot take over your app.
+  "secrets": { "required": ["SETUP_CODE"] },
+  "observability": { "enabled": true }
+}

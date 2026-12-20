@@ -1,0 +1,2 @@
+# Copy to .dev.vars for local `npm run dev:cloudflare`. In production set it as a secret instead.
+SETUP_CODE=choose-something-only-you-know

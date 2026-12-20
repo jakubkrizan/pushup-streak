@@ -5,6 +5,15 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/streak.test.js && node test/counter.test.js"
+    "test": "node test/streak.test.js && node test/counter.test.js",
+    "dev:cloudflare": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261216.1": true
   }
 }

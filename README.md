@@ -1,32 +1,44 @@
 # Push-up Streak
 
-A small private site for you and your friends. Everyone posts one push-up video a day. A pose-detection network counts the reps, and each person gets a daily streak.
+A small private site for you and your friends. Everyone posts one push-up video a day. A pose-detection network counts the reps, and each person gets a daily streak that grows: day 1 needs 1 push-up, day 2 needs 2, day 3 needs 3.
 
-- Videos are visible only to you and your friends.
-- Friends are made with one-time invite links.
+- Videos are visible only to you and your friends. Friends are made with one-time invite links.
 - Push-ups are counted in the browser by MediaPipe Pose. The video is not uploaded until you press Post.
-- No dependencies. Node 22+ is the only requirement.
+- Runs in the cloud on Cloudflare (free tier), deployed straight from this GitHub repo. Nothing runs on your computer.
 
-## Run it
+## Put it online (no server, no command line)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jakubkrizan/pushup-streak)
+
+1. Click the button above and sign in to Cloudflare (a free account is enough).
+2. Cloudflare copies this repo to your GitHub, creates the database (D1) and the video storage (R2), and asks you for a **setup code**. Make one up and remember it.
+3. When it finishes, open the address it shows you (`https://pushup-streak.<you>.workers.dev`).
+4. Sign up. The first account is the owner and needs the setup code, so nobody else can grab it.
+5. Press **+ Invite a friend** and send them the link. It works once and expires after 7 days. When they sign up you are friends.
+
+Every push to your GitHub repo redeploys the app automatically.
+
+Things to know about the free tier:
+- Cloudflare asks for a payment method to switch on R2 storage, even though the free allowance (10 GB) is plenty for friends' short clips.
+- Videos are limited to 100 MB each (a Cloudflare free-plan limit).
+- If sign-in ever fails with a CPU-limit error, set the variable `PBKDF2_ITERATIONS` to something lower such as `20000`, or use the $5 Workers Paid plan.
+
+## Run it yourself instead (optional)
+
+The same app also runs as a plain Node server (Node 22+, no dependencies), for example on a spare computer or VPS:
 
 ```
 npm start
 ```
 
-1. Open http://localhost:3000 and sign up. The first account becomes the owner, and no invite is needed.
-2. Press **+ Invite a friend** and send them the link. It works once and expires after 7 days.
-3. Your friend opens the link and signs up (or logs in if they already have an account). You are now friends and see each other's videos and streaks.
+The first account becomes the owner. Data lives in `data/` (SQLite plus the video files). Options: `PORT`, `OPEN_SIGNUP=1`.
 
-Friends on your Wi-Fi can use the "same Wi-Fi" address the server prints. For friends elsewhere, host it on a small server or tunnel it, for example `cloudflared tunnel --url http://localhost:3000`. GitHub only stores the code. It cannot run this server.
-
-Data lives in `data/` (SQLite plus the video files). Back it up if you care about the streaks.
-
-Options (environment variables): `PORT` (default 3000), `OPEN_SIGNUP=1` to allow sign-up without an invite.
+To try the Cloudflare version locally: copy `.dev.vars.example` to `.dev.vars`, then `npm install` and `npm run dev:cloudflare`.
 
 ## How it counts
 
 1. In the browser, MediaPipe Pose finds 33 body points per frame in 3D.
-2. `public/counter.js` computes the 3D elbow angle (shoulder-elbow-wrist), which doesn't change with camera angle.
+2. `public/counter.js` computes the 3D elbow angle (shoulder-elbow-wrist), which doesn't change with camera angle. Frames where the body is upright, or the torso can't be seen, are ignored.
 3. A rep is a drop below the bottom threshold and a return to the top. Thresholds adapt to each video.
 4. If the elbows are hidden, it falls back to how far the shoulders drop. The result shows a confidence (high, medium or low) and a graph of the detected reps.
 
@@ -34,14 +46,16 @@ The counting runs on the user's device, so a determined friend could fake a coun
 
 ## Streak rule
 
-The target grows by one each day: day 1 needs 1 push-up, day 2 needs 2, day 3 needs 3, and so on. All videos you post on the same day add up. Your streak stays alive until the end of today. Miss a day, or fall short of that day's target, and you start again at day 1. Doing more than the target is fine, but tomorrow's target is still just one more than the day count, not one more than what you did.
+The target grows by one each day: day 1 needs 1 push-up, day 2 needs 2, day 3 needs 3, and so on. All videos you post on the same day add up. Your streak stays alive until the end of today. Miss a day, or fall short of that day's target, and you start again at day 1.
 
 ## Tests
 
 ```
-npm test                                       # counter on a simulated person, 9 camera angles
-PORT=3055 node server.js &  node test/api.test.mjs   # accounts, invites, friends, streaks (fresh data dir)
+npm test                                              # streak rule + counter on a simulated person (9 camera angles)
+BASE=http://localhost:8787 node test/api.test.mjs     # accounts, invites, friends, streaks, against a running server
 ```
+
+A ready-made GitHub Actions workflow is in `ci-pending/` (GitHub needs extra permission to add it: copy it to `.github/workflows/test.yml`). The API test works against either backend (Node `npm start` on port 3000, or `npm run dev:cloudflare` on port 8787).
 
 ### Results on real videos (3 free clips, so treat as a sanity check, not a benchmark)
 
