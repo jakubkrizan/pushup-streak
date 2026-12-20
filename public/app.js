@@ -80,8 +80,8 @@ async function showAuth() {
     h('section', { class: 'hero' },
       h('span', { class: 'gem g1' }), h('span', { class: 'gem g2' }), h('span', { class: 'gem g3' }), h('span', { class: 'gem g4' }),
       h('div', { class: 'tag' }, ic('lock', 'sm'), 'Free, private, open source'),
-      h('h1', { class: 'hero-title' }, 'One more push-up', h('br'), 'than yesterday. ', h('em', {}, 'Do it with friends.')),
-      h('p', { class: 'lead' }, 'Film a set. An AI counts every rep. Keep your streak alive, collect keys, open chests and win gems.'),
+      h('h1', { class: 'hero-title' }, 'One more push-up than yesterday. Do it with friends.'),
+      h('p', { class: 'lead' }, 'Film a set. An AI counts the reps. Keep your streak, collect keys, open chests, win gems.'),
       h('a', { class: 'btn cta', href: '#join' }, inviteToken ? 'Join your friend' : 'Start your streak', ic('arrow_forward'))),
     authCard,
 
@@ -308,7 +308,7 @@ function storageNote() {
 // a normal video, a video with a deletion warning, or a note that it was removed
 function mediaBlock(v) {
   if (v.deleted) return h('div', { class: 'gone' }, ic('delete_sweep', 'lg'), 'This video was deleted to free up space. The push-ups still count.');
-  const video = h('video', { src: '/media/' + v.id, controls: true, preload: 'metadata', playsinline: true });
+  const video = h('video', { src: '/media/' + v.id + '#t=0.1', controls: true, preload: 'metadata', playsinline: true });
   if (!v.delete_at) return video;
   return h('div', {}, h('div', { class: 'warn' }, ic('warning', 'sm fill'), `This video will be deleted ${when(v.delete_at)} to free up space.`,
     v.name === state.me ? h('a', { href: '/media/' + v.id, download: `pushups-${v.id}.mp4` }, ic('download', 'sm'), 'Download it first') : null), video);
@@ -328,13 +328,18 @@ function renderFeed() {
 // ---------- uploader + analysis ----------
 function renderUploader() {
   const box = document.getElementById('uploader');
-  const input = h('input', { type: 'file', accept: 'video/*', style: 'display:none' });
-  const drop = h('div', { class: 'drop', onclick: () => input.click() }, ic('video_call', 'xl'), 'Tap to choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:6px' }, 'MP4, MOV or WebM. Big videos are shrunk automatically. Film your whole body, from the side works best.'));
+  const gallery = h('input', { type: 'file', accept: 'video/*', style: 'display:none' });
+  const camera = h('input', { type: 'file', accept: 'video/*', capture: 'environment', style: 'display:none' }); // opens the phone camera
+  const drop = h('div', { class: 'drop', onclick: () => gallery.click() }, ic('video_call', 'xl'),
+    h('div', {}, 'Choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:4px' }, 'MP4, MOV or WebM. Big videos are shrunk for you. Whole body in frame, from the side works best.')));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) start(e.dataTransfer.files[0]); });
-  input.onchange = () => input.files[0] && start(input.files[0]);
-  box.replaceChildren(h('div', { class: 'card' }, drop, input, h('div', { id: 'work' })));
+  gallery.onchange = () => gallery.files[0] && start(gallery.files[0]);
+  camera.onchange = () => camera.files[0] && start(camera.files[0]);
+  box.replaceChildren(h('div', { class: 'card' }, drop,
+    h('div', { class: 'pick' }, h('button', { onclick: () => camera.click() }, ic('photo_camera', 'sm'), 'Record now'), h('button', { class: 'violet', onclick: () => gallery.click() }, ic('photo_library', 'sm'), 'From gallery')),
+    gallery, camera, h('div', { id: 'work' })));
 }
 
 async function start(file) {
