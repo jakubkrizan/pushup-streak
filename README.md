@@ -54,6 +54,10 @@ Make as many groups as you like (up to 8 each, 20 people per group): gym mates, 
 - The check is rule-based, not a language model: it cannot see the video itself. It is a free, built-in judge you can swap for a stronger one later.
 - Alone, nobody can report, so the video counts and is not stored in the cloud.
 
+## Navigation and weak connections
+
+A side menu (a bottom bar on phones) splits the app into Home, Quests, Friends, Shop, Achievements and Feed. The shop follows the group you pick, so dares only go to people in that group. If requests come back slowly, an upload crawls or the phone goes offline, a banner says the lag is the person's own Wi-Fi or signal, not the app.
+
 ## Changing your name
 
 Tap your name at the top to change it. You can do it once every 24 hours, and names stay unique.

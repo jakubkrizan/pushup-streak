@@ -16,8 +16,43 @@ function h(tag, props = {}, ...kids) {
 }
 // Google Material Symbols icon (the font turns the name into a glyph)
 const ic = (name, cls = '') => h('span', { class: 'ms ' + cls, 'aria-hidden': 'true' }, name);
+// ---------- connection check ----------
+// When requests come back slowly or fail, the lag is the person's own Wi-Fi or signal, not the app. Say so.
+const netw = { times: [], fails: 0, upSlow: false, hideUntil: 0 };
+function netSample(ms, ok) {
+  if (ok) { netw.fails = 0; netw.times.push(ms); if (netw.times.length > 4) netw.times.shift(); if (ms < 1200) netw.upSlow = false; }
+  else netw.fails++;
+  netBar();
+}
+function netState() {
+  const c = navigator.connection || {};
+  if (navigator.onLine === false || netw.fails >= 2) return 'offline';
+  const t = [...netw.times].sort((a, b) => a - b), med = t.length >= 2 ? t[Math.floor(t.length / 2)] : 0;
+  if (med > 1800 || netw.upSlow || /^(slow-)?2g$/.test(c.effectiveType || '') || (c.rtt && c.rtt > 1500)) return 'slow';
+  return 'ok';
+}
+function netBar() {
+  const st = netState();
+  let bar = document.getElementById('netbar');
+  if (st === 'ok' || Date.now() < netw.hideUntil) return bar?.remove();
+  const text = st === 'offline' ? 'You look offline. Check your Wi-Fi or mobile data. Nothing you do is saved until it is back.'
+    : 'Your Wi-Fi or signal is weak. The lag is your connection, not the app. Move closer to the router, or switch to mobile data.';
+  if (!bar) { bar = h('div', { id: 'netbar', class: 'netbar', role: 'status' }); document.body.append(bar); }
+  bar.replaceChildren(ic(st === 'offline' ? 'wifi_off' : 'network_check'), h('span', {}, text), h('button', { class: 'ghost icon', 'aria-label': 'Dismiss', onclick: () => { netw.hideUntil = Date.now() + 10 * 60000; bar.remove(); } }, ic('close', 'sm')));
+}
+// a tiny ping every 20 seconds while the app is open, so a bad connection is noticed even when you are not tapping anything
+async function netPing() {
+  if (document.hidden) return;
+  const t0 = performance.now();
+  try { await fetch('/api/status', { cache: 'no-store' }); netSample(performance.now() - t0, true); } catch { netSample(0, false); }
+}
+setInterval(netPing, 20000);
+addEventListener('online', () => { netw.fails = 0; netPing(); }); addEventListener('offline', netBar);
 const api = async (path, opts = {}) => {
-  const r = await fetch(path, { credentials: 'same-origin', ...opts });
+  const t0 = performance.now();
+  let r;
+  try { r = await fetch(path, { credentials: 'same-origin', ...opts }); } catch (e) { netSample(0, false); throw e; }
+  if (!opts.method || opts.method === 'GET') netSample(performance.now() - t0, true);
   const body = await r.json().catch(() => ({}));
   if (!r.ok) { const err = new Error(body.error || 'Request failed'); err.status = r.status; throw err; }
   return body;
@@ -171,7 +206,7 @@ async function boot() {
 async function refresh(first) {
   state = await api('/api/state?today=' + localDay());
   if (first) renderShell();
-  renderToday(); renderQuests(); renderReview(); renderAch(); renderGroups(); renderCrew(); renderFeed();
+  renderToday(); renderQuests(); renderReview(); renderAch(); renderGroups(); renderCrew(); renderFeed(); renderShop();
 }
 
 function renderShell() {
@@ -179,18 +214,34 @@ function renderShell() {
     h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
       h('div', { class: 'row' }, h('button', { class: 'ghost', title: 'Change your name (once a day)', onclick: renameMe }, state.me, ic('edit', 'sm')), themeButton(),
         h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
-    h('div', { id: 'today' }),
-    h('div', { id: 'wallet', class: 'wallet' }),
-    h('div', { id: 'quests' }),
-    h('div', { id: 'review' }),
-    h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }), h('div', { id: 'achmore' }),
-    h('div', { class: 'row between', style: 'margin-top:44px' }, h('h2', { style: 'margin:0' }, 'You and your friends'), h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: openShop }, ic('redeem', 'sm'), 'Shop'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite'))),
-    h('div', { id: 'groups' }),
-    h('div', { id: 'invite' }),
-    h('div', { id: 'crew', class: 'list' }),
-    h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' }),
-    h('h2', {}, 'Feed'), h('div', { id: 'feed' }));
+    h('div', { class: 'shell' }, sideMenu(),
+      h('main', { class: 'views' },
+        h('section', { 'data-view': 'home' }, h('div', { id: 'today' }), h('div', { id: 'wallet', class: 'wallet' }), h('div', { id: 'review' }),
+          h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' })),
+        h('section', { 'data-view': 'quests' }, h('div', { id: 'quests' })),
+        h('section', { 'data-view': 'friends' },
+          h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Friends'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite')),
+          h('div', { id: 'groups' }), h('div', { id: 'invite' }), h('div', { id: 'crew', class: 'list' })),
+        h('section', { 'data-view': 'shop' }, h('h2', {}, 'Gem shop'), h('div', { id: 'shopgroups' }), h('div', { id: 'shop' })),
+        h('section', { 'data-view': 'ach' }, h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }), h('div', { id: 'achmore' })),
+        h('section', { 'data-view': 'feed' }, h('h2', {}, 'Feed'), h('div', { id: 'feed' })))));
+  show(view);
   renderUploader();
+}
+
+// ---------- navigation: side menu on wide screens, bottom bar on phones ----------
+const VIEWS = [['home', 'home', 'Home', 'Home'], ['quests', 'task_alt', 'Quests', 'Quests'], ['friends', 'group', 'Friends', 'Friends'], ['shop', 'redeem', 'Shop', 'Shop'], ['ach', 'emoji_events', 'Achievements', 'Awards'], ['feed', 'video_library', 'Feed', 'Feed']];
+let view = VIEWS.some((v) => '#' + v[0] === location.hash) ? location.hash.slice(1) : 'home';
+function sideMenu() {
+  return h('nav', { class: 'side', 'aria-label': 'Sections' }, ...VIEWS.map(([id, icon, long, short]) =>
+    h('button', { class: 'navbtn', 'data-nav': id, onclick: () => show(id) }, ic(icon), h('span', { class: 'long' }, long), h('span', { class: 'short' }, short))));
+}
+function show(id) {
+  view = id;
+  if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
+  for (const el of document.querySelectorAll('[data-view]')) el.hidden = el.dataset.view !== id;
+  for (const el of document.querySelectorAll('[data-nav]')) el.classList.toggle('on', el.dataset.nav === id);
+  window.scrollTo(0, 0);
 }
 
 // the group tab you are looking at: 'all' or a group id
@@ -304,14 +355,14 @@ function renderQuests() {
       h('div', { class: 'sub qmeta' }, h('span', {}, ic('fitness_center', 'sm'), ` ${x.reps} push-ups`), h('span', {}, ic('diamond', 'sm fill'), ` ${x.gems} gems`), x.done ? h('span', {}, `done ${x.done}x today`) : null)),
     h('button', { class: activeQuest?.id === x.id ? '' : 'plain', disabled: q.needsFriend || q.paidToday >= q.cap, onclick: () => pickQuest(x) }, activeQuest?.id === x.id ? 'Selected' : 'Do it')));
   box.replaceChildren(h('h2', {}, 'Daily quests'),
-    h('p', { class: 'mute', style: 'margin:0 0 12px' }, q.needsFriend ? 'A friend has to check a quest video, so invite one to unlock quests. New ones every day.'
-      : `Film the style, a friend checks it, you earn gems. Do them as often as you like: ${q.paidToday} of ${q.cap} paid quests today.`),
+    h('p', { class: 'mute', style: 'margin:0 0 12px' }, q.needsFriend ? 'Quests are checked by friends, so invite one to unlock them. New ones every day.'
+      : `Film the style and the app counts it. Friends can report it for 24 hours, then you earn gems. Do them as often as you like: ${q.paidToday} of ${q.cap} paid quests today.`),
     h('div', { class: 'quests' }, ...cards));
 }
 function pickQuest(x) {
   activeQuest = activeQuest?.id === x.id ? null : x;
   renderQuests(); renderUploader();
-  if (activeQuest) document.getElementById('uploader').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (activeQuest) { show('home'); document.getElementById('uploader').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 }
 
 // ---------- groups ----------
@@ -330,6 +381,10 @@ function renderGroups() {
     if (!confirm(`Leave "${c.name}"? You stay friends with everyone in it.`)) return;
     try { await post(`/api/crews/${c.id}/leave`); group = 'all'; await refresh(); } catch (e) { toast(e.message, 'error'); }
   };
+  const strip = document.getElementById('shopgroups');
+  if (strip) strip.replaceChildren(h('div', { class: 'mute', style: 'margin-bottom:6px' }, crews.length ? 'Dares go to friends in the group you pick.' : 'Make a group on the Friends page to shop for just that group.'),
+    h('div', { class: 'friendpick', style: 'margin-top:0' }, h('button', { class: group === 'all' ? '' : 'plain', onclick: () => { group = 'all'; refresh(); } }, 'Everyone'),
+      ...crews.map((g) => h('button', { class: group === g.id ? '' : 'plain', onclick: () => { group = g.id; refresh(); } }, ic('groups', 'sm'), g.name))));
   box.replaceChildren(h('div', { class: 'friendpick', style: 'margin-top:4px' },
     h('button', { class: group === 'all' ? '' : 'plain', onclick: () => { group = 'all'; refresh(); } }, 'Everyone'),
     ...crews.map((g) => h('button', { class: group === g.id ? '' : 'plain', onclick: () => { group = g.id; refresh(); } }, ic('groups', 'sm'), g.name)),
@@ -394,11 +449,14 @@ function reviewCard(v) {
 }
 
 // ---------- gem shop: dare a friend ----------
-async function openShop() {
-  const friends = state.crew.filter((c) => c.name !== state.me);
-  let target = friends[0]?.name;
-  const body = h('div');
-  const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && veil.remove() });
+let shopTarget = null;
+function openShop() { show('shop'); }
+function renderShop() {
+  const body = document.getElementById('shop');
+  if (!body) return;
+  const friends = state.crew.filter((c) => c.name !== state.me && inGroup(c));
+  if (!friends.some((f) => f.name === shopTarget)) shopTarget = friends[0]?.name;
+  let target = shopTarget;
   const paint = () => {
     const t = state.crew.find((c) => c.name === target) || {};
     const gems = state.wallet.gems;
@@ -418,20 +476,18 @@ async function openShop() {
     };
     const opt = (label, sub, cost, req) => h('button', { class: 'opt', disabled: !!blocked || gems < cost, onclick: () => buy({ cost, req }, label) }, h('div', {}, h('div', { class: 'nm' }, label), sub ? h('div', { class: 'sub' }, sub) : null), h('span', { class: 'price' }, ic('diamond', 'sm fill'), cost));
     const offBtn = h('button', { class: 'opt', disabled: !canSkip || gems < price, onclick: skip }, h('div', {}, h('div', { class: 'nm' }, 'A day off: skip today'), h('div', { class: 'sub' }, canSkip ? 'No push-ups today, your streak stays. Gets pricier the more days off you take in a week.' : me.doneToday ? 'You already finished today.' : me.restedToday ? 'Today is already a rest day.' : 'You need a streak to protect.')), h('span', { class: 'price' }, ic('diamond', 'sm fill'), price));
-    if (!friends.length) return body.replaceChildren(h('h3', { style: 'margin:16px 0 6px' }, 'For you'), h('div', { class: 'optlist' }, offBtn), h('div', { class: 'mute', style: 'margin-top:14px' }, `You have ${gems} gems. Invite a friend to unlock dares.`));
+    if (!friends.length) return body.replaceChildren(h('h3', { style: 'margin:16px 0 6px' }, 'For you'), h('div', { class: 'optlist' }, offBtn), h('div', { class: 'mute', style: 'margin-top:14px' }, `You have ${gems} gems. ${curCrew() ? 'Nobody else is in this group yet, so there is nobody to dare.' : 'Invite a friend to unlock dares.'}`));
     body.replaceChildren(...[
       h('div', { class: 'mute' }, 'Pick a friend, then spend gems on a dare.'),
-      h('div', { class: 'friendpick' }, ...friends.map((f) => h('button', { class: f.name === target ? '' : 'plain', onclick: () => { target = f.name; paint(); } }, f.name))),
+      h('div', { class: 'friendpick' }, ...friends.map((f) => h('button', { class: f.name === target ? '' : 'plain', onclick: () => { shopTarget = target = f.name; paint(); } }, f.name))),
       blocked ? h('p', { class: 'note' }, ic('info', 'sm'), blocked) : null,
       h('h3', { style: 'margin:16px 0 6px' }, 'More push-ups today'),
       h('div', { class: 'optlist' }, ...state.shop.extras.map((e) => opt(`${e.n} more push-ups`, `${t.name} needs ${t.todayTarget + e.n} today instead of ${t.todayTarget}`, e.cost, { kind: 'extra', n: e.n }))),
       h('h3', { style: 'margin:16px 0 6px' }, 'Make them do it on video'),
-      h('div', { class: 'optlist' }, ...state.shop.challenges.map((c) => opt(c.text, 'Their reviewer checks it in the video', c.cost, { kind: 'challenge', id: c.id }))),
+      h('div', { class: 'optlist' }, ...state.shop.challenges.map((c) => opt(c.text, 'Friends can see the dare on the video', c.cost, { kind: 'challenge', id: c.id }))),
       h('h3', { style: 'margin:16px 0 6px' }, 'For you'), h('div', { class: 'optlist' }, offBtn),
       h('div', { class: 'mute', style: 'margin-top:14px' }, `You have ${gems} gems. Dares only last for today. If your friend finishes, they earn half the price back. A rest pass is their way out.`)].filter(Boolean));
   };
-  veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), h('h3', {}, 'Gem shop'), body));
-  document.body.append(veil);
   paint();
 }
 
@@ -710,8 +766,10 @@ function showResult(work, url, { result, duration }, file) {
       }
       const q = new URLSearchParams({ day: localDay(), count: r.count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
       if (questOn) q.set('quest', questOn.id);
+      const up0 = performance.now();
       const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': payload.type || 'video/mp4' }, body: payload });
       const body = await res.json();
+      { const secs = (performance.now() - up0) / 1000; if (secs > 6 && payload.size / secs < 150000) { netw.upSlow = true; netw.times.push(secs * 1000); netBar(); toast('That upload was slow. Your Wi-Fi or signal is weak.', 'network_check'); } }
       if (!res.ok) throw new Error(body.error || 'Upload failed');
       localPut(body.id, file); // your own copy stays on this device
       const st = body.streak;
