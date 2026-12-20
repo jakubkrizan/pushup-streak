@@ -34,10 +34,29 @@ function ago(ms) {
   return `${Math.round(hr / 24)} d ago`;
 }
 
+// dark / light switch. Dark is the default; the choice is remembered.
+function themeButton() {
+  const light = () => document.documentElement.dataset.theme === 'light';
+  const b = h('button', { class: 'ghost icon', title: 'Switch between dark and light', 'aria-label': 'Switch between dark and light' }, ic(light() ? 'dark_mode' : 'light_mode', 'sm'));
+  b.onclick = () => {
+    const t = light() ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem('theme', t); } catch { /* private mode */ }
+    b.replaceChildren(ic(t === 'light' ? 'dark_mode' : 'light_mode', 'sm'));
+  };
+  return b;
+}
+
+// achievements unlock when your best streak reaches the number of days
+const ACH = [
+  { d: 1, icon: 'flag', name: 'Day one', text: 'Finish your first day.' },
+  { d: 2, icon: 'bolt', name: 'Two in a row', text: 'Finish 2 days in a row.' },
+  { d: 5, icon: 'local_fire_department', name: 'Five-day run', text: 'Keep a 5 day streak.' },
+  { d: 10, icon: 'emoji_events', name: 'Ten-day streak', text: 'Keep a 10 day streak.' },
+];
+
 // ---------- auth screen + landing ----------
-const step = (n, icon, title, text) => h('div', { class: 'step card' }, h('div', { class: 'n' }, n), h('div', { class: 'ico' }, ic(icon)), h('h3', {}, title), h('p', {}, text));
-const feature = (icon, title, text) => h('div', { class: 'feature' }, h('div', { class: 'ico' }, ic(icon)), h('h3', {}, title), h('p', {}, text));
-const reward = (icon, title, text) => h('div', { class: 'rw' }, ic(icon, 'fill'), h('h3', {}, title), h('p', {}, text));
+const fact = (k, title, text) => h('div', {}, k.length > 2 ? ic(k) : h('div', { class: 'k' }, k), h('div', {}, h('h3', {}, title), h('p', {}, text)));
 
 async function showAuth() {
   let mode = inviteToken ? 'join' : 'login';
@@ -69,52 +88,46 @@ async function showAuth() {
   go.onclick = submit;
   pin.addEventListener('keydown', (e) => e.key === 'Enter' && submit());
   const authCard = h('div', { class: 'auth', id: 'join' },
-    inviteToken ? h('div', { class: 'card invite' }, ic('group_add', 'lg'), h('div', {}, inviter ? `${inviter} invited you. Sign up (or log in) and you will be friends.` : 'This invite link is expired or was already used.')) : null,
+    inviteToken ? h('div', { class: 'card invite' }, ic('group_add'), h('div', {}, inviter ? `${inviter} invited you. Sign up (or log in) and you will be friends.` : 'This invite link is expired or was already used.')) : null,
     h('div', { class: 'tabs' }, tLogin, tJoin),
     h('div', { class: 'card' }, h('label', {}, 'Name'), name, h('label', {}, 'PIN (4-12 digits)'), pin, setupWrap, msg, go),
-    inviteToken ? null : h('p', { class: 'mute', style: 'text-align:center;margin-top:12px' }, 'Sign-up is by invite link from a friend. Or host your own copy, it is free and open source.'));
+    inviteToken ? null : h('p', { class: 'mute', style: 'margin-top:12px' }, 'Sign-up is by invite link from a friend.'));
 
   app.replaceChildren(h('div', { class: 'landing' },
-    h('div', { class: 'lnav' }, h('div', { class: 'brand' }, h('span', { class: 'logo' }, ic('fitness_center', 'fill')), 'Push-up Streak'),
-      h('a', { class: 'btn', href: '#join', style: 'padding:9px 16px;font-size:15px;background:var(--violet);color:#fff' }, inviteToken ? 'Join' : 'Log in')),
+    h('div', { class: 'lnav' }, h('div', { class: 'brand' }, ic('fitness_center'), 'Push-up Streak'),
+      h('div', { class: 'row' }, themeButton(), h('a', { class: 'btn', href: '#join', style: 'min-height:38px;padding:7px 16px;font-size:15px' }, inviteToken ? 'Join' : 'Log in'))),
     h('section', { class: 'hero' },
-      h('span', { class: 'gem g1' }), h('span', { class: 'gem g2' }), h('span', { class: 'gem g3' }), h('span', { class: 'gem g4' }),
-      h('div', { class: 'tag' }, ic('lock', 'sm'), 'Free, private, open source'),
-      h('h1', { class: 'hero-title' }, 'One more push-up than yesterday. Do it with friends.'),
-      h('p', { class: 'lead' }, 'Film a set. An AI counts the reps. Keep your streak, collect keys, open chests, win gems.'),
+      h('h1', {}, 'A daily push-up habit you keep with friends.'),
+      h('p', { class: 'lead' }, 'Day 1 is one push-up, day 2 is two. Film your set, the app counts the reps, and your friends see whether you showed up.'),
       h('a', { class: 'btn cta', href: '#join' }, inviteToken ? 'Join your friend' : 'Start your streak', ic('arrow_forward'))),
     authCard,
 
-    h('h2', { class: 'sec' }, 'How it works'),
-    h('div', { class: 'steps' },
-      step(1, 'videocam', 'Film a set', 'Prop your phone up and get your whole body in frame. Filming from the side works best.'),
-      step(2, 'neurology', 'AI counts the reps', 'A pose-detection network tracks your elbows and body and counts each rep. No tapping.'),
-      step(3, 'local_fire_department', 'Keep the streak', 'Post it. Your friends see it and your streak grows. Miss a day and it starts over.')),
+    h('h2', {}, 'How it works'),
+    h('div', { class: 'facts' },
+      fact('1', 'Film a set', 'Prop your phone up with your whole body in frame. From the side works best.'),
+      fact('2', 'The app counts', 'A pose-detection model tracks your elbows and counts each rep on your own device.'),
+      fact('3', 'Post it', 'Your friends see the video and your streak. Miss a day and it starts over.')),
 
-    h('h2', { class: 'sec' }, 'The daily ladder'),
-    h('p', { class: 'sec-sub' }, 'Day 1 is 1 push-up. Day 2 is 2. The target rises by one each day, so it starts easy and gets serious.'),
-    h('div', { class: 'ladder-card' },
-      h('div', { class: 'ladder' }, ...[1, 2, 3, 4, 5, 6, 7, 10, 14, 21, 30].map((n) => h('div', { class: 'rung' }, h('div', { class: 'bar-v', style: `height:${Math.max(10, Math.round((n / 30) * 130))}px` }), h('div', { class: 'nn' }, n), h('div', { class: 'd' }, 'day ' + n)))),
-      h('p', {}, 'Day 30 is 30 push-ups. Day 100 is 100. How far can your crew go?')),
+    h('h2', {}, 'The target goes up by one'),
+    h('p', { class: 'sec-sub' }, 'Day 30 is 30 push-ups. Day 100 is 100.'),
+    h('div', { class: 'ladder' }, ...[1, 2, 3, 4, 5, 6, 7, 10, 14, 21, 30].map((n) => h('div', { class: 'rung' }, h('div', { class: 'bar-v', style: `height:${Math.max(8, Math.round((n / 30) * 120))}px` }), h('div', { class: 'nn' }, n), h('div', { class: 'd' }, 'day ' + n)))),
 
-    h('h2', { class: 'sec' }, 'Earn rewards for showing up'),
-    h('p', { class: 'sec-sub' }, 'Every finished day pays one key. Keys open chests, and chests are a roulette.'),
-    h('div', { class: 'rewards' },
-      reward('key', 'One key a day', 'Finish the day\'s target and a key lands in your vault. It is yours to keep, even if you delete the video.'),
-      reward('inventory_2', 'Chests and a roulette', 'Spend 3 keys to spin the wheel. You can win gems, a key back, or a rest pass.'),
-      reward('diamond', 'Gems', 'Gems stack up in the vault. Collect 12 and you can craft a rest pass, so you never depend on luck alone.'),
-      reward('bedtime', 'Rest pass for sick days', 'A 10% slice of the wheel. Use it on a day you cannot train: your streak survives and the target does not jump.')),
+    h('h2', {}, 'What you earn'),
+    h('div', { class: 'facts' },
+      fact('key', 'A key for every finished day', 'You keep it even if you delete the video later.'),
+      fact('inventory_2', 'Three keys open a chest', 'The chest is a roulette. You win gems, a key back, or a rest pass.'),
+      fact('bedtime', 'Rest pass for a sick day', 'A 10% slice of the wheel, or craft one from 12 gems. Your streak survives and the target stays put.'),
+      fact('emoji_events', 'Achievements', 'Badges for 1, 2, 5 and 10 days.')),
 
-    h('h2', { class: 'sec' }, 'Why it sticks'),
-    h('div', { class: 'features' },
-      feature('groups', 'Accountability', 'Your friends see who posted today and who has not. Nothing motivates like a crew.'),
-      feature('shield_lock', 'Private by design', 'Videos are visible only to you and your invited friends. Sign-up is by invite link only.'),
-      feature('3d_rotation', 'Any camera angle', 'Counting uses the 3D angle of your elbows, so you can film from the side or at an angle.'),
-      feature('bolt', 'Instant feedback', 'See the rep count and a graph of every push-up before you post, on your own device.')),
+    h('h2', {}, 'Private and free'),
+    h('div', { class: 'facts' },
+      fact('lock', 'Friends only', 'Videos are visible to you and the friends you invite. Sign-up is by invite link.'),
+      fact('3d_rotation', 'Any camera angle', 'The count uses the 3D angle of your elbows, so the side or a slight angle both work.'),
+      fact('code', 'Open source', 'No ads, no subscription. Run your own copy if you like.')),
 
-    h('div', { class: 'final' }, h('h2', {}, 'Ready for day 1?'), h('p', { class: 'lead' }, 'It takes one push-up to start. Invite a friend and see who lasts longer.'),
+    h('div', { class: 'final' }, h('h2', {}, 'Ready for day 1?'), h('p', { class: 'lead', style: 'margin-top:6px' }, 'It takes one push-up to start.'),
       h('a', { class: 'btn cta', href: '#join' }, 'Create your account', ic('arrow_forward'))),
-    h('footer', { class: 'foot' }, 'Push-up Streak · ', h('a', { href: 'https://github.com/jakubkrizan/pushup-streak', target: '_blank', rel: 'noopener' }, 'Open source on GitHub'), ' · Pose detection by MediaPipe')));
+    h('footer', { class: 'foot' }, 'Push-up Streak · ', h('a', { href: 'https://github.com/jakubkrizan/pushup-streak', target: '_blank', rel: 'noopener' }, 'Source on GitHub'), ' · Pose detection by MediaPipe')));
   setMode(mode);
 }
 
@@ -135,19 +148,20 @@ async function boot() {
 async function refresh(first) {
   state = await api('/api/state?today=' + localDay());
   if (first) renderShell();
-  renderToday(); renderCrew(); renderFeed();
+  renderToday(); renderAch(); renderCrew(); renderFeed();
 }
 
 function renderShell() {
   app.replaceChildren(
-    h('header', { class: 'top' }, h('div', { class: 'brand' }, h('span', { class: 'logo' }, ic('fitness_center', 'fill')), 'Push-up Streak'),
-      h('div', { class: 'row' }, h('span', { class: 'mute' }, state.me),
-        h('button', { class: 'ghost icon', title: 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
+    h('header', { class: 'top' }, h('div', { class: 'brand' }, ic('fitness_center'), 'Push-up Streak'),
+      h('div', { class: 'row' }, h('span', { class: 'mute' }, state.me), themeButton(),
+        h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
     h('div', { id: 'today' }),
     h('div', { id: 'wallet', class: 'wallet' }),
-    h('div', { class: 'row between' }, h('h2', { style: 'margin:34px 0 12px' }, 'You and your friends'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite a friend')),
+    h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }),
+    h('div', { class: 'row between', style: 'margin-top:44px' }, h('h2', { style: 'margin:0' }, 'You and your friends'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite')),
     h('div', { id: 'invite' }),
-    h('div', { id: 'crew', class: 'board' }),
+    h('div', { id: 'crew', class: 'list' }),
     h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' }),
     h('h2', {}, 'Feed'), h('div', { id: 'feed' }));
   renderUploader();
@@ -168,39 +182,57 @@ async function makeInvite() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-// today card: progress ring, target, sick-day button; and the wallet strip under it
+// today: the number, a progress bar, the sick-day button; and the wallet strip under it
 function renderToday() {
   const me = state.crew.find((c) => c.name === state.me) || {};
   const w = state.wallet;
   const need = me.todayTarget || 1, have = me.todayCount || 0, done = !!me.doneToday, rested = !!me.restedToday;
-  const C = 2 * Math.PI * 62;
   const frac = done ? 1 : Math.min(1, have / need);
-  const ring = h('div', { class: 'ring' }, h('div', { class: 'mid' }, h('b', {}, have), h('span', {}, `of ${need}`)));
-  // SVG needs its own namespace, so it is written as markup rather than built with h()
-  ring.insertAdjacentHTML('afterbegin', `<svg width="150" height="150" viewBox="0 0 150 150"><circle class="track" cx="75" cy="75" r="62" fill="none" stroke-width="13"/><circle class="fillc" cx="75" cy="75" r="62" fill="none" stroke-width="13" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg>`);
-  requestAnimationFrame(() => ring.querySelector('.fillc').setAttribute('stroke-dashoffset', C * (1 - frac)));
 
   let title, text;
   if (rested) { title = 'Rest day'; text = `Your ${me.streak}-day streak is safe. Tomorrow you need ${need}.`; }
-  else if (done) { title = `Day ${me.streak} done`; text = `${have} push-ups, target was ${need}. Tomorrow you need ${me.streak + 1}.`; }
-  else if (me.streak) { title = `Day ${need} of your streak`; text = `Do ${need} push-up${need === 1 ? '' : 's'} today${have ? `, ${need - have} to go` : ''}. Your streak ends tonight if you miss it.`; }
-  else { title = 'Start your streak'; text = `Do ${need} push-up today. That is all it takes.`; }
+  else if (done) { title = `Day ${me.streak} done`; text = `Target was ${need}. Tomorrow you need ${me.streak + 1}.`; }
+  else if (me.streak) { title = `Day ${need} of your streak`; text = `${have ? `${need - have} to go. ` : ''}Your streak ends tonight if you miss it.`; }
+  else { title = 'Start your streak'; text = 'One push-up today is all it takes.'; }
 
+  const fill = h('div');
   const actions = [];
-  if (done) actions.push(h('span', { class: 'badge-done' }, ic('check_circle', 'sm fill'), 'Done for today'));
+  if (done) actions.push(h('span', { class: 'done-mark' }, ic('check_circle', 'fill'), 'Done for today'));
   if (!done && !rested && me.streak > 0) {
     actions.push(w.passes > 0
       ? h('button', { class: 'ghost', onclick: useRest }, ic('bedtime', 'sm'), `Sick day: use a rest pass (${w.passes})`)
       : h('button', { class: 'ghost', onclick: openVault }, ic('bedtime', 'sm'), 'No rest pass yet'));
   }
-  document.getElementById('today').replaceChildren(h('div', { class: 'today' }, ring, h('div', {}, h('h1', {}, title), h('p', {}, text), h('div', { class: 'row' }, actions))));
+  document.getElementById('today').replaceChildren(h('div', { class: 'today' },
+    h('div', { class: 'label' }, 'Today'), h('h1', {}, title),
+    h('div', { class: 'figure' }, have, h('span', {}, `of ${need} push-ups`)),
+    h('div', { class: 'progress' }, fill), h('p', { class: 'mute', style: 'margin-top:10px' }, text),
+    actions.length ? h('div', { class: 'row' }, actions) : null));
+  requestAnimationFrame(() => (fill.style.width = frac * 100 + '%'));
 
   const can = w.keys >= w.chestCost;
   document.getElementById('wallet').replaceChildren(
-    h('div', { class: 'coin keys' }, ic('key', 'fill'), h('div', {}, h('b', {}, w.keys), h('small', {}, 'keys'))),
+    h('div', { class: 'coin' }, ic('key', 'fill'), h('div', {}, h('b', {}, w.keys), h('small', {}, 'keys'))),
     h('div', { class: 'coin' }, ic('diamond', 'fill'), h('div', {}, h('b', {}, w.gems), h('small', {}, 'gems'))),
     h('div', { class: 'coin' }, ic('bedtime', 'fill'), h('div', {}, h('b', {}, w.passes), h('small', {}, 'rest passes'))),
-    h('button', { class: can ? '' : 'violet', onclick: openVault }, ic('inventory_2'), can ? 'Open a chest' : `Vault (${w.chestCost} keys per chest)`));
+    h('button', { class: can ? '' : 'plain', onclick: openVault }, ic('inventory_2', 'sm'), can ? 'Open a chest' : `Vault (${w.chestCost} keys)`));
+}
+
+function renderAch() {
+  const me = state.crew.find((c) => c.name === state.me) || {};
+  const best = me.best || 0;
+  document.getElementById('ach').replaceChildren(...ACH.map((a) => {
+    const on = best >= a.d;
+    return h('div', { class: 'ach ' + (on ? 'on' : 'off') },
+      h('div', { class: 'badge' }, ic(on ? a.icon : 'lock', on ? 'fill' : '')),
+      h('div', {}, h('div', { class: 'nm' }, a.name), h('div', { class: 'sub' }, a.text)),
+      h('div', { class: 'state' }, on ? 'Unlocked' : `${a.d - best} day${a.d - best === 1 ? '' : 's'} to go`));
+  }));
+  // toast once for each newly unlocked achievement
+  const key = 'ach:' + state.me;
+  let seen = 0; try { seen = Number(localStorage.getItem(key)) || 0; } catch { /* ignore */ }
+  const now = ACH.filter((a) => best >= a.d).length;
+  if (now > seen) { toast(`Achievement unlocked: ${ACH[now - 1].name}`, 'emoji_events'); try { localStorage.setItem(key, now); } catch { /* ignore */ } }
 }
 
 async function useRest() {
@@ -210,7 +242,7 @@ async function useRest() {
 }
 
 // ---------- vault: roulette wheel ----------
-const SEG = ['#7b5cff', '#4b35c8', '#6a4cf0', '#3a2aa0', '#5a40e0'];
+const SEG = ['#2a2a2a', '#1c1c1c', '#333333', '#222222', '#3a3a3a'];
 function drawWheel(canvas, prizes) {
   const S = 640, c = canvas.getContext('2d'), R = S / 2;
   canvas.width = canvas.height = S;
@@ -218,28 +250,28 @@ function drawWheel(canvas, prizes) {
   prizes.forEach((p, i) => {
     const sweep = (p.weight / 100) * Math.PI * 2;
     c.beginPath(); c.moveTo(R, R); c.arc(R, R, R - 8, a - Math.PI / 2, a + sweep - Math.PI / 2); c.closePath();
-    c.fillStyle = p.kind === 'pass' ? '#c4ff4d' : SEG[i % SEG.length]; c.fill();
-    c.lineWidth = 4; c.strokeStyle = '#0d0b1e'; c.stroke();
+    c.fillStyle = p.kind === 'pass' ? '#22d3ee' : SEG[i % SEG.length]; c.fill();
+    c.lineWidth = 4; c.strokeStyle = '#0a0a0a'; c.stroke();
     c.save(); c.translate(R, R); c.rotate(a + sweep / 2); c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillStyle = p.kind === 'pass' ? '#0d0b1e' : '#fff';
+    c.fillStyle = p.kind === 'pass' ? '#04181c' : '#fff';
     const glyph = p.kind === 'gems' ? 'diamond' : p.kind === 'keys' ? 'key' : 'bedtime';
-    if (p.kind === 'gems') { c.font = "800 54px 'Outfit'"; c.fillText(p.n, 0, -R * 0.74); }
-    c.font = "500 52px 'Material Symbols Rounded'"; c.fillText(glyph, 0, p.kind === 'gems' ? -R * 0.56 : -R * 0.66);
+    if (p.kind === 'gems') { c.font = "600 54px 'IBM Plex Sans'"; c.fillText(p.n, 0, -R * 0.74); }
+    c.font = "400 52px 'Material Symbols Rounded'"; c.fillText(glyph, 0, p.kind === 'gems' ? -R * 0.56 : -R * 0.66);
     c.restore();
     a += sweep;
   });
-  c.beginPath(); c.arc(R, R, R - 8, 0, 7); c.lineWidth = 10; c.strokeStyle = '#1d1a40'; c.stroke();
+  c.beginPath(); c.arc(R, R, R - 8, 0, 7); c.lineWidth = 8; c.strokeStyle = '#2b2b2b'; c.stroke();
 }
 
 async function openVault() {
-  await document.fonts.load("500 52px 'Material Symbols Rounded'").catch(() => {});
-  await document.fonts.load("800 54px 'Outfit'").catch(() => {});
+  await document.fonts.load("400 52px 'Material Symbols Rounded'").catch(() => {});
+  await document.fonts.load("600 54px 'IBM Plex Sans'").catch(() => {});
   let w = state.wallet, rot = 0, busy = false;
   const prizes = w.prizes;
   const canvas = h('canvas', { class: 'wheel' });
   const win = h('div', { class: 'win' }, 'Spin to see what is inside.');
   const spin = h('button', { style: 'width:100%;font-size:18px;padding:15px' });
-  const craft = h('button', { class: 'violet' }, ic('bedtime', 'sm'), 'Craft');
+  const craft = h('button', { class: 'plain' }, ic('bedtime', 'sm'), 'Craft');
   const stats = h('div', { class: 'row', style: 'justify-content:center;gap:18px;color:var(--mute)' });
   const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && close() });
   const close = () => { if (!busy) { veil.remove(); refresh(); } };
@@ -286,11 +318,11 @@ async function openVault() {
 
 // ---------- crew + feed ----------
 function renderCrew() {
-  document.getElementById('crew').replaceChildren(...state.crew.map((c) => h('div', { class: 'pal' + (c.name === state.me ? ' me' : '') },
-    h('div', { class: 'avatar' }, c.name.slice(0, 1).toUpperCase()),
-    h('div', {}, h('div', { class: 'nm' }, c.name, c.restedToday ? h('span', { class: 'pill' }, ic('bedtime', 'sm'), 'resting') : h('span', { class: 'pill ' + (c.doneToday ? 'done' : '') }, c.doneToday ? 'done' : `${c.todayPushups}/${c.todayTarget} today`)),
-      h('div', { class: 'sub' }, `best ${c.best} · ${c.totalPushups} push-ups · ${c.gems} gems`)),
-    h('div', { class: 'streak-n' }, h('span', {}, ic('local_fire_department', 'fill'), c.streak), h('small', {}, c.streak === 1 ? 'day' : 'days')))));
+  document.getElementById('crew').replaceChildren(...state.crew.map((c) => h('div', {},
+    h('div', {}, h('div', { class: 'nm' }, c.name + (c.name === state.me ? ' (you)' : ''),
+      c.restedToday ? h('span', { class: 'tag-rest' }, 'resting') : c.doneToday ? h('span', { class: 'tag-done' }, 'done') : h('span', { class: 'tag-rest' }, `${c.todayPushups}/${c.todayTarget} today`)),
+      h('div', { class: 'sub' }, `best ${c.best} · ${c.totalPushups} push-ups · ${ACH.filter((a) => c.best >= a.d).length}/${ACH.length} achievements`)),
+    h('div', { class: 'num' }, c.streak, h('small', {}, c.streak === 1 ? 'day' : 'days')))));
 }
 
 const when = (ms) => {
@@ -307,7 +339,7 @@ function storageNote() {
 
 // a normal video, a video with a deletion warning, or a note that it was removed
 function mediaBlock(v) {
-  if (v.deleted) return h('div', { class: 'gone' }, ic('delete_sweep', 'lg'), 'This video was deleted to free up space. The push-ups still count.');
+  if (v.deleted) return h('div', { class: 'gone' }, ic('delete_sweep'), 'This video was deleted to free up space. The push-ups still count.');
   const video = h('video', { src: '/media/' + v.id + '#t=0.1', controls: true, preload: 'metadata', playsinline: true });
   if (!v.delete_at) return video;
   return h('div', {}, h('div', { class: 'warn' }, ic('warning', 'sm fill'), `This video will be deleted ${when(v.delete_at)} to free up space.`,
@@ -338,7 +370,7 @@ function renderUploader() {
   gallery.onchange = () => gallery.files[0] && start(gallery.files[0]);
   camera.onchange = () => camera.files[0] && start(camera.files[0]);
   box.replaceChildren(h('div', { class: 'card' }, drop,
-    h('div', { class: 'pick' }, h('button', { onclick: () => camera.click() }, ic('photo_camera', 'sm'), 'Record now'), h('button', { class: 'violet', onclick: () => gallery.click() }, ic('photo_library', 'sm'), 'From gallery')),
+    h('div', { class: 'pick' }, h('button', { onclick: () => camera.click() }, ic('photo_camera', 'sm'), 'Record now'), h('button', { class: 'plain', onclick: () => gallery.click() }, ic('photo_library', 'sm'), 'From gallery')),
     gallery, camera, h('div', { id: 'work' })));
 }
 
@@ -366,7 +398,7 @@ async function start(file) {
         fill.style.width = ((k + 1) / total) * 100 + '%';
         canvas.width = video.videoWidth; canvas.height = video.videoHeight;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#c4ff4d', lineWidth: 4 }); draw.drawLandmarks(frame.i, { color: '#fff', radius: 3 }); }
+        if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#22d3ee', lineWidth: 4 }); draw.drawLandmarks(frame.i, { color: '#fff', radius: 3 }); }
         if (n !== undefined) live.textContent = n;
       },
     });
@@ -386,7 +418,7 @@ function showResult(work, url, { result, duration }, file) {
   const r = result;
   const postBtn = h('button', {}, ic('send', 'sm'), 'Post to friends');
   const redo = h('button', { class: 'ghost', onclick: renderUploader }, 'Choose another');
-  const preview = h('video', { src: url, controls: true, playsinline: true, style: 'width:100%;max-height:50vh;background:#000;border-radius:14px;margin-top:12px' });
+  const preview = h('video', { src: url, controls: true, playsinline: true, style: 'width:100%;max-height:50vh;background:#000;border-radius:8px;margin-top:12px' });
   const graph = h('canvas', { class: 'graph' });
   const conf = h('div', { class: 'conf ' + (r.confidence === 'none' ? 'none' : r.confidence) }, CONF_TEXT[r.confidence] || '');
   const notes = [];
@@ -440,15 +472,16 @@ function drawGraph(canvas, r) {
   const lo = Math.min(...s), hi = Math.max(...s), pad = 10 * dpr;
   const X = (i) => pad + (i / (r.series.length - 1)) * (W - 2 * pad);
   const Y = (v) => H - pad - ((v - lo) / (hi - lo || 1)) * (H - 2 * pad);
-  g.strokeStyle = '#9d85ff'; g.lineWidth = 2.5 * dpr; g.beginPath();
+  const ink = getComputedStyle(document.documentElement).getPropertyValue('--text').trim() || '#fff';
+  g.strokeStyle = '#22d3ee'; g.lineWidth = 2.5 * dpr; g.beginPath();
   let pen = false;
   r.series.forEach((v, i) => { if (v == null) { pen = false; return; } pen ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); pen = true; });
   g.stroke();
-  g.fillStyle = '#c4ff4d';
+  g.fillStyle = '#22d3ee';
   r.reps.forEach((rep, n) => {
     const i = Math.round((rep.t - r.t0) * r.fps); const v = r.series[i]; if (v == null) return;
     g.beginPath(); g.arc(X(i), Y(v), 5 * dpr, 0, 7); g.fill();
-    g.fillStyle = '#fff'; g.font = `${11 * dpr}px Outfit, sans-serif`; g.fillText(n + 1, X(i) - 3 * dpr, Y(v) + 18 * dpr); g.fillStyle = '#c4ff4d';
+    g.fillStyle = ink; g.font = `${11 * dpr}px 'IBM Plex Sans', sans-serif`; g.fillText(n + 1, X(i) - 3 * dpr, Y(v) + 18 * dpr); g.fillStyle = '#22d3ee';
   });
 }
 

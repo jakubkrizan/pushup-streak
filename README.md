@@ -26,6 +26,11 @@ Every push to your GitHub repo redeploys the app automatically.
 - **Rest pass = sick day.** Use one on a day you cannot train: the streak survives, but the target does not go up and no key is paid. You can hold 3 passes.
 - Rewards are on the Cloudflare version (`worker/`). The tiny self-hosted `server.js` has the streak and friends but not the vault.
 
+## Achievements and look
+
+- Achievements unlock from your best streak: **1 day, 2 days, 5 days, 10 days**. You get a toast when one unlocks, and friends see how many you have.
+- Design: black, gray and white with one cyan accent. Dark mode is the default, with a light switch in the header (remembered per device). One font (IBM Plex Sans), Google Material Symbols for icons, no emoji, flat surfaces with no gradients or glow.
+
 ## Free forever, and storage that never runs out
 
 Everything uses Cloudflare's free plan (Workers, D1 database, KV storage). No card is asked for.
