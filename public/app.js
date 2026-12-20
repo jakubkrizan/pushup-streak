@@ -1,3 +1,4 @@
+import { shrinkVideo, canShrink } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, DrawingUtils, PoseLandmarker } from './analyze.js';
 
 const app = document.getElementById('app');
@@ -165,22 +166,43 @@ function renderCrew() {
     h('div', { class: 'mute', style: 'margin-top:6px;font-size:12px' }, `best ${c.best} · ${c.totalPushups} total`))));
 }
 
+const when = (ms) => {
+  const hrs = Math.max(0, Math.round((ms - Date.now()) / 36e5));
+  const day = new Date(ms).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+  return hrs < 1 ? 'within the hour' : hrs < 48 ? `in about ${hrs} hours (${day})` : `on ${day}`;
+};
+
+function storageNote() {
+  const pct = state.storage?.usedPct ?? 0;
+  if (pct < 60) return null;
+  return h('div', { class: 'mute', style: 'margin-bottom:10px;font-size:13px' }, `Storage is ${pct}% full. To make room, the oldest videos get a 2-day warning and are then deleted. The push-up counts and streaks are kept. Download yours if you want to keep them.`);
+}
+
+// a normal video, a video with a deletion warning, or a note that it was removed
+function mediaBlock(v) {
+  if (v.deleted) return h('div', { class: 'gone' }, '🗑 This video was deleted to free up space. The push-ups still count.');
+  const video = h('video', { src: '/media/' + v.id, controls: true, preload: 'metadata', playsinline: true });
+  if (!v.delete_at) return video;
+  return h('div', {}, h('div', { class: 'warn' }, `⚠️ This video will be deleted ${when(v.delete_at)} to free up space.`,
+    v.name === state.me ? h('a', { href: '/media/' + v.id, download: `pushups-${v.id}.mp4` }, 'Download it first') : null), video);
+}
+
 function renderFeed() {
   const feed = document.getElementById('feed');
   if (!state.feed.length) return feed.replaceChildren(h('div', { class: 'mute' }, state.crew.length > 1 ? 'No videos yet. Be the first.' : 'No videos yet. Invite a friend, then post your first push-ups.'));
-  feed.replaceChildren(...state.feed.map((v) => h('div', { class: 'card post' },
+  feed.replaceChildren(storageNote(), ...state.feed.map((v) => h('div', { class: 'card post' },
     h('div', { class: 'meta' },
       h('div', {}, h('b', {}, v.name), h('span', { class: 'mute' }, ' · ' + ago(v.created))),
       h('div', { class: 'row' }, h('span', { class: 'cnt' }, v.count + ' push-ups'),
         v.name === state.me ? h('button', { class: 'danger', onclick: async () => { if (confirm('Delete this video?')) { await api('/api/videos/' + v.id, { method: 'DELETE' }); refresh(); } } }, 'Delete') : null)),
-    h('video', { src: '/media/' + v.id, controls: true, preload: 'metadata', playsinline: true }))));
+    mediaBlock(v))));
 }
 
 // ---------- uploader + analysis ----------
 function renderUploader() {
   const box = document.getElementById('uploader');
   const input = h('input', { type: 'file', accept: 'video/*', style: 'display:none' });
-  const drop = h('div', { class: 'drop', onclick: () => input.click() }, 'Tap to choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:6px' }, 'MP4 / MOV / WebM, up to 300 MB. Film your whole body from any side.'));
+  const drop = h('div', { class: 'drop', onclick: () => input.click() }, 'Tap to choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:6px' }, 'MP4 / MOV / WebM. Big videos are shrunk automatically. Film your whole body, from the side works best.'));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) start(e.dataTransfer.files[0]); });
@@ -191,7 +213,7 @@ function renderUploader() {
 async function start(file) {
   const work = document.getElementById('work');
   if (!file.type.startsWith('video/')) return toast('Please choose a video file.');
-  if (file.size > 300 * 1024 * 1024) return toast('Video is over 300 MB.');
+  if (file.size > 600 * 1024 * 1024) return toast('Video is over 600 MB. Please trim it first.');
   analysis = null;
   const url = URL.createObjectURL(file);
   const status = h('div', { class: 'mute', style: 'margin-top:12px' }, 'Loading the pose network (first time takes a few seconds)…');
@@ -255,8 +277,18 @@ function showResult(work, url, { result, duration }, file) {
   post.onclick = async () => {
     post.disabled = true; post.textContent = 'Uploading…';
     try {
+      const maxBytes = (state.maxMB || 300) * 1048576;
+      let payload = file;
+      if (file.size > maxBytes) {
+        if (!canShrink()) throw new Error(`This video is over ${state.maxMB} MB and your browser cannot shrink it. Use a shorter clip.`);
+        post.textContent = 'Shrinking video… 0%';
+        toast('Shrinking the video to fit. Keep this tab open.');
+        payload = await shrinkVideo(file, { maxBytes, onProgress: (p) => (post.textContent = `Shrinking video… ${Math.round(p * 100)}%`) });
+        if (payload.size > maxBytes) throw new Error(`Still over ${state.maxMB} MB after shrinking. Use a shorter clip (under about 1 minute).`);
+        post.textContent = 'Uploading…';
+      }
       const q = new URLSearchParams({ day: localDay(), count: r.count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
-      const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type || 'video/mp4' }, body: file });
+      const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': payload.type || 'video/mp4' }, body: payload });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Upload failed');
       const st = body.streak;

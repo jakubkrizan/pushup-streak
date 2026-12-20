@@ -4,24 +4,31 @@ A small private site for you and your friends. Everyone posts one push-up video 
 
 - Videos are visible only to you and your friends. Friends are made with one-time invite links.
 - Push-ups are counted in the browser by MediaPipe Pose. The video is not uploaded until you press Post.
-- Runs in the cloud on Cloudflare (free tier), deployed straight from this GitHub repo. Nothing runs on your computer.
+- Runs in the cloud on Cloudflare's **free plan**, deployed straight from this GitHub repo. Nothing runs on your computer and no payment method is ever needed.
 
 ## Put it online (no server, no command line)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jakubkrizan/pushup-streak)
 
 1. Click the button above and sign in to Cloudflare (a free account is enough).
-2. Cloudflare copies this repo to your GitHub, creates the database (D1) and the video storage (R2), and asks you for a **setup code**. Make one up and remember it.
+2. Cloudflare copies this repo to your GitHub, creates the database (D1) and the video storage (KV), and asks you for a **setup code**. Make one up and remember it.
 3. When it finishes, open the address it shows you (`https://pushup-streak.<you>.workers.dev`).
 4. Sign up. The first account is the owner and needs the setup code, so nobody else can grab it.
 5. Press **+ Invite a friend** and send them the link. It works once and expires after 7 days. When they sign up you are friends.
 
 Every push to your GitHub repo redeploys the app automatically.
 
-Things to know about the free tier:
-- Cloudflare asks for a payment method to switch on R2 storage, even though the free allowance (10 GB) is plenty for friends' short clips.
-- Videos are limited to 100 MB each (a Cloudflare free-plan limit).
-- If sign-in ever fails with a CPU-limit error, set the variable `PBKDF2_ITERATIONS` to something lower such as `20000`, or use the $5 Workers Paid plan.
+## Free forever, and storage that never runs out
+
+Everything uses Cloudflare's free plan (Workers, D1 database, KV storage). No card is asked for.
+
+- **Space:** the free KV storage is 1 GB. The app uses 800 MB of it (`STORAGE_LIMIT_MB`).
+- **Automatic cleanup:** when storage passes 85% full, the oldest videos are scheduled for deletion. Each one shows a warning on the site ("will be deleted on ..."), and its owner gets a **Download it first** link. Two days later the video file is deleted. The push-up count and the streak are kept, so nobody loses progress. The newest video is never deleted. Cleanup also runs every night.
+- **If it is truly full:** an upload is refused with a clear message until old videos expire.
+- **Big videos:** KV holds 25 MB per file, so the browser shrinks bigger videos (540p, no sound) before upload. Shrinking runs in real time (a 30 second clip takes about 30 seconds) and needs the tab open. Very long videos, over about 1 minute, may still not fit.
+- **Why not GitHub for old videos?** The repo is public and GitHub caps files at 100 MB, so private videos would leak. Download links let owners keep their own copies.
+- **Sign-in speed:** the free plan allows about 10 ms of CPU per request, so PIN hashing is light by default (10000 rounds). Raise `PBKDF2_ITERATIONS` (max 100000) on a paid plan.
+- Free plan limits: 100,000 requests a day, 1,000 video writes a day.
 
 ## Run it yourself instead (optional)
 
@@ -31,7 +38,7 @@ The same app also runs as a plain Node server (Node 22+, no dependencies), for e
 npm start
 ```
 
-The first account becomes the owner. Data lives in `data/` (SQLite plus the video files). Options: `PORT`, `OPEN_SIGNUP=1`.
+The first account becomes the owner. Data lives in `data/` (SQLite plus the video files). Options: `PORT`, `OPEN_SIGNUP=1`, `STORAGE_LIMIT_MB` (default 8000), `RETENTION_GRACE_SECONDS` (default 172800, which is 2 days).
 
 To try the Cloudflare version locally: copy `.dev.vars.example` to `.dev.vars`, then `npm install` and `npm run dev:cloudflare`.
 
@@ -51,7 +58,7 @@ The target grows by one each day: day 1 needs 1 push-up, day 2 needs 2, day 3 ne
 ## Tests
 
 ```
-npm test                                              # streak rule + counter on a simulated person (9 camera angles)
+npm test                                              # streak rule, storage rule, counter on a simulated person (9 camera angles)
 BASE=http://localhost:8787 node test/api.test.mjs     # accounts, invites, friends, streaks, against a running server
 ```
 

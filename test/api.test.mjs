@@ -13,7 +13,7 @@ const J = (o) => ({ method: 'POST', headers: { 'content-type': 'application/json
 const up = (who, d, count) => call(`/api/videos?day=${d}&count=${count}&duration=2&method=elbow-angle&confidence=high`, { method: 'POST', headers: { 'content-type': 'video/mp4' }, body: vid }, who);
 
 // owner = first sign-up, no invite needed
-let r = await call('/api/signup', J({ name: 'Alice', pin: '1234' })); ok(r.s === 200 && r.c, 'first user signs up freely'); const A = r.c;
+let r = await call('/api/signup', J({ name: 'Alice', pin: '1234', setup: process.env.SETUP_CODE })); ok(r.s === 200 && r.c, 'first user signs up freely'); const A = r.c;
 r = await call('/api/signup', J({ name: 'Mallory', pin: '1234' })); ok(r.s === 403, 'stranger cannot sign up without invite');
 r = await call('/api/signup', J({ name: 'Mallory', pin: '1234', invite: 'deadbeef' })); ok(r.s === 400, 'fake invite rejected');
 r = await call('/api/invites', { method: 'POST' }); ok(r.s === 401, 'invites need login');

@@ -1,17 +1,22 @@
-// Push-up Streak on Cloudflare: Worker + D1 (database) + R2 (videos) + static assets (public/).
+// Push-up Streak on Cloudflare: Worker + D1 (database) + KV (videos) + static assets (public/).
+// Everything here is on Cloudflare's free plan: no payment method is ever needed.
 // Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
 import { computeStreak } from '../streak.js';
+import { planRetention, canStore } from '../retention.js';
 
-const MAX_BYTES = 100 * 1024 * 1024; // Workers request bodies are capped at 100 MB on the free plan
+const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; the browser shrinks bigger videos before upload
 const SESSION_DAYS = 90;
 const INVITE_DAYS = 7;
+// Storage guard (see retention.js): oldest videos get a warning, then are deleted 2 days later.
+const limitBytes = (env) => Number(env.STORAGE_LIMIT_MB || 800) * 1048576; // KV free tier is 1 GB, keep headroom
+const graceMs = (env) => Number(env.RETENTION_GRACE_SECONDS || 172800) * 1000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT, duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT, duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0, delete_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0)`,
   `CREATE INDEX IF NOT EXISTS videos_user_day ON videos(user_id, day)`,
   `CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, inviter_id INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS friends (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b), CHECK (a < b))`,
@@ -23,14 +28,14 @@ const ensureSchema = (db) => (schemaReady ??= db.batch(SCHEMA.map((s) => db.prep
 // ---------- small helpers ----------
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 const fail = (status, msg) => json({ error: msg }, status);
-const iters = (env) => Math.min(100000, Math.max(1000, Number(env.PBKDF2_ITERATIONS) || 100000));
+const iters = (env) => Math.min(100000, Math.max(1000, Number(env.PBKDF2_ITERATIONS) || 10000));
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 const unhex = (s) => Uint8Array.from(s.match(/../g) || [], (h) => parseInt(h, 16));
 const randomHex = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
 
 async function hashPin(pin, saltHex, iterations = 100000) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pin)), 'PBKDF2', false, ['deriveBits']);
-  // Workers allow at most 100000 PBKDF2 iterations. Lower it with the PBKDF2_ITERATIONS variable if a free plan hits the CPU limit.
+  // The free plan allows ~10 ms CPU per request, so the default is a light 10000 rounds (PINs are short anyway; the rate limit is the real protection). Raise PBKDF2_ITERATIONS (max 100000) on a paid plan.
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations }, key, 256);
   return hex(new Uint8Array(bits));
 }
@@ -64,6 +69,18 @@ async function tooMany(req, db) {
   await run(db, 'DELETE FROM attempts WHERE ts < ?', now - 10 * 60_000);
   await run(db, 'INSERT INTO attempts(ip,ts) VALUES(?,?)', ip, now);
   return (await first(db, 'SELECT COUNT(*) c FROM attempts WHERE ip=?', ip)).c > 20;
+}
+
+const usedBytes = async (db) => (await first(db, 'SELECT COALESCE(SUM(size),0) s FROM videos WHERE deleted=0')).s;
+async function enforceStorage(env) {
+  const db = env.DB;
+  const vids = await all(db, 'SELECT id, size, created, delete_at, deleted, file FROM videos WHERE deleted=0');
+  const plan = planRetention(vids, limitBytes(env), Date.now(), { graceMs: graceMs(env) });
+  for (const id of plan.deleteNow) {
+    await env.VIDEOS.delete(vids.find((v) => v.id === id).file);
+    await run(db, "UPDATE videos SET deleted=1, file='' WHERE id=?", id); // the push-up count stays
+  }
+  for (const id of plan.mark) await run(db, 'UPDATE videos SET delete_at=? WHERE id=?', plan.deleteAt, id);
 }
 
 const userCount = async (db) => (await first(db, 'SELECT COUNT(*) c FROM users')).c;
@@ -173,9 +190,9 @@ export default {
         const today = url.searchParams.get('today');
         if (!DAY_RE.test(today || '')) return fail(400, 'bad day');
         const ids = [user.id, ...(await friendIds(db, user.id))];
-        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created
+        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted
           FROM videos v JOIN users u ON u.id=v.user_id WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
-        return json({ me: user.name, crew: await crewStatus(db, user.id, today), feed });
+        return json({ me: user.name, crew: await crewStatus(db, user.id, today), feed, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
       }
 
       if (m === 'POST' && p === '/api/videos') {
@@ -190,12 +207,16 @@ export default {
         if (!Number.isInteger(count) || count < 0 || count > 500) return fail(400, 'Bad count.');
         if (!/^video\/[\w.+-]+$/.test(mime)) return fail(400, 'Send a video file.');
         if (!len || len > MAX_BYTES || !req.body) return fail(413, `Video must be under ${MAX_BYTES / 1048576} MB.`);
+        await enforceStorage(env);
+        if (!canStore(await usedBytes(db), len, limitBytes(env))) return fail(507, 'Storage is full right now. Older videos are scheduled for deletion; try again after they are removed, or ask the owner to raise the limit.');
         const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
         const key = randomHex(12) + ext;
-        const obj = await env.VIDEOS.put(key, req.body, { httpMetadata: { contentType: mime } });
-        if (obj.size !== len) { await env.VIDEOS.delete(key); return fail(400, 'Upload incomplete.'); }
-        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created) VALUES(?,?,?,?,?,?,?,?,?)',
-          user.id, day, count, method, confidence, duration, key, mime, Date.now());
+        const bytes = await req.arrayBuffer();
+        if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
+        await env.VIDEOS.put(key, bytes);
+        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          user.id, day, count, method, confidence, duration, key, mime, Date.now(), bytes.byteLength);
+        await enforceStorage(env);
         return json({ ok: true, id: r.meta.last_row_id, streak: await streakFor(db, user.id, day) });
       }
 
@@ -204,26 +225,31 @@ export default {
         const v = await first(db, 'SELECT file, user_id FROM videos WHERE id=?', Number(del[1]));
         if (!v || v.user_id !== user.id) return fail(404, 'not found');
         await run(db, 'DELETE FROM videos WHERE id=?', Number(del[1]));
-        await env.VIDEOS.delete(v.file);
+        if (v.file) await env.VIDEOS.delete(v.file);
         return json({ ok: true });
       }
 
       const media = /^\/media\/(\d+)$/.exec(p);
       if (m === 'GET' && media) {
-        const v = await first(db, 'SELECT file, mime, user_id FROM videos WHERE id=?', Number(media[1]));
+        const v = await first(db, 'SELECT file, mime, user_id, deleted FROM videos WHERE id=?', Number(media[1]));
         if (!v) return fail(404, 'not found');
         if (v.user_id !== user.id && !(await friendIds(db, user.id)).includes(v.user_id)) return fail(404, 'not found');
-        const obj = await env.VIDEOS.get(v.file, { range: req.headers });
-        if (!obj) return fail(404, 'file missing');
+        if (v.deleted) return fail(410, 'This video was deleted to free up space.');
+        const buf = await env.VIDEOS.get(v.file, 'arrayBuffer');
+        if (!buf) return fail(404, 'file missing');
+        const size = buf.byteLength;
         const h = new Headers({ 'Content-Type': v.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600' });
-        if (obj.range) {
-          const { offset = 0, length = obj.size - (obj.range.offset || 0) } = obj.range;
-          h.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${obj.size}`);
-          h.set('Content-Length', String(length));
-          return new Response(obj.body, { status: 206, headers: h });
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
+        if (range) {
+          const start = range[1] === '' ? size - Number(range[2]) : Number(range[1]);
+          const end = range[1] !== '' && range[2] !== '' ? Math.min(Number(range[2]), size - 1) : size - 1;
+          if (!(start >= 0 && start <= end && end < size)) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+          h.set('Content-Range', `bytes ${start}-${end}/${size}`);
+          h.set('Content-Length', String(end - start + 1));
+          return new Response(buf.slice(start, end + 1), { status: 206, headers: h });
         }
-        h.set('Content-Length', String(obj.size));
-        return new Response(obj.body, { headers: h });
+        h.set('Content-Length', String(size));
+        return new Response(buf, { headers: h });
       }
 
       return fail(404, 'not found');
@@ -231,5 +257,10 @@ export default {
       console.error(e);
       return fail(500, 'Server error.');
     }
+  },
+
+  // Daily cleanup (cron in wrangler.jsonc): delete videos whose 2-day warning is over, warn the next oldest if still too full.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(ensureSchema(env.DB).then(() => enforceStorage(env)));
   },
 };

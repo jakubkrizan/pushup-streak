@@ -7,6 +7,7 @@ import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { computeStreak } from './streak.js';
+import { planRetention, canStore } from './retention.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(ROOT, 'data');
@@ -17,6 +18,9 @@ fs.mkdirSync(VIDEOS, { recursive: true });
 const PORT = Number(process.env.PORT || 3000);
 const MAX_BYTES = 300 * 1024 * 1024;
 const SESSION_DAYS = 90;
+// Storage guard (see retention.js): oldest videos get a warning, then are deleted 2 days later.
+const LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_MB || 8000) * 1048576;
+const GRACE_MS = Number(process.env.RETENTION_GRACE_SECONDS || 172800) * 1000;
 
 // ---------- database ----------
 const db = new DatabaseSync(path.join(DATA, 'app.db'));
@@ -33,7 +37,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS videos (
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
     day TEXT NOT NULL, count INTEGER NOT NULL, method TEXT, confidence TEXT,
-    duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL
+    duration REAL, file TEXT NOT NULL, mime TEXT NOT NULL, created INTEGER NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0, delete_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS videos_user_day ON videos(user_id, day);
   CREATE TABLE IF NOT EXISTS invites (
@@ -46,6 +51,10 @@ db.exec(`
   );
 `);
 
+// databases created before the storage guard existed get the new columns
+for (const col of ['size INTEGER NOT NULL DEFAULT 0', 'delete_at INTEGER', 'deleted INTEGER NOT NULL DEFAULT 0']) {
+  try { db.exec(`ALTER TABLE videos ADD COLUMN ${col}`); } catch { /* already there */ }
+}
 const INVITE_DAYS = 7;
 const userCount = () => db.prepare('SELECT COUNT(*) c FROM users').get().c;
 
@@ -109,6 +118,17 @@ function tooMany(req) {
 // ---------- days & streaks ----------
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
+
+const usedBytes = () => db.prepare('SELECT COALESCE(SUM(size),0) s FROM videos WHERE deleted=0').get().s;
+function enforceStorage() {
+  const vids = db.prepare('SELECT id, size, created, delete_at, deleted, file FROM videos WHERE deleted=0').all();
+  const plan = planRetention(vids, LIMIT_BYTES, Date.now(), { graceMs: GRACE_MS });
+  for (const id of plan.deleteNow) {
+    fs.rm(path.join(VIDEOS, vids.find((v) => v.id === id).file), () => {});
+    db.prepare("UPDATE videos SET deleted=1, file='' WHERE id=?").run(id); // the push-up count stays
+  }
+  for (const id of plan.mark) db.prepare('UPDATE videos SET delete_at=? WHERE id=?').run(plan.deleteAt, id);
+}
 
 // Day N of a streak needs N push-ups (see streak.js). Counts from all videos posted that day add up.
 function streakFor(userId, today) {
@@ -224,9 +244,9 @@ const server = http.createServer(async (req, res) => {
       const today = url.searchParams.get('today');
       if (!DAY_RE.test(today || '')) return fail(res, 400, 'bad day');
       const ids = [user.id, ...friendIds(user.id)];
-      const feed = db.prepare(`SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created
+      const feed = db.prepare(`SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted
         FROM videos v JOIN users u ON u.id=v.user_id WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`).all(...ids);
-      return json(res, 200, { me: user.name, crew: crewStatus(today, user.id), feed });
+      return json(res, 200, { me: user.name, crew: crewStatus(today, user.id), feed, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round((usedBytes() / LIMIT_BYTES) * 100) } });
     }
 
     if (req.method === 'POST' && p === '/api/videos') {
@@ -241,6 +261,8 @@ const server = http.createServer(async (req, res) => {
       if (!Number.isInteger(count) || count < 0 || count > 500) return fail(res, 400, 'Bad count.');
       if (!/^video\/[\w.+-]+$/.test(mime)) return fail(res, 400, 'Send a video file.');
       if (!len || len > MAX_BYTES) return fail(res, 413, `Video must be under ${MAX_BYTES / 1048576} MB.`);
+      enforceStorage();
+      if (!canStore(usedBytes(), len, LIMIT_BYTES)) { return fail(res, 507, 'Storage is full right now. Older videos are scheduled for deletion; try again after they are removed, or ask the owner to raise the limit.'); }
       const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
       const file = crypto.randomBytes(12).toString('hex') + ext;
       const out = fs.createWriteStream(path.join(VIDEOS, file));
@@ -249,8 +271,9 @@ const server = http.createServer(async (req, res) => {
       req.pipe(out);
       out.on('finish', () => {
         if (aborted || got !== len) { fs.rm(path.join(VIDEOS, file), () => {}); return fail(res, 400, 'Upload incomplete.'); }
-        const r = db.prepare('INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created) VALUES(?,?,?,?,?,?,?,?,?)')
-          .run(user.id, day, count, method, confidence, duration, file, mime, Date.now());
+        const r = db.prepare('INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size) VALUES(?,?,?,?,?,?,?,?,?,?)')
+          .run(user.id, day, count, method, confidence, duration, file, mime, Date.now(), got);
+        enforceStorage();
         json(res, 200, { ok: true, id: Number(r.lastInsertRowid), streak: streakFor(user.id, day) });
       });
       out.on('error', () => fail(res, 500, 'Could not save video.'));
@@ -262,14 +285,15 @@ const server = http.createServer(async (req, res) => {
       const v = db.prepare('SELECT file, user_id FROM videos WHERE id=?').get(del[1]);
       if (!v || v.user_id !== user.id) return fail(res, 404, 'not found');
       db.prepare('DELETE FROM videos WHERE id=?').run(del[1]);
-      fs.rm(path.join(VIDEOS, v.file), () => {});
+      if (v.file) fs.rm(path.join(VIDEOS, v.file), () => {});
       return json(res, 200, { ok: true });
     }
 
     const media = /^\/media\/(\d+)$/.exec(p);
     if (req.method === 'GET' && media) {
-      const owner = db.prepare('SELECT user_id FROM videos WHERE id=?').get(media[1]);
+      const owner = db.prepare('SELECT user_id, deleted FROM videos WHERE id=?').get(media[1]);
       if (!owner || !canSee(user.id, owner.user_id)) return fail(res, 404, 'not found');
+      if (owner.deleted) return fail(res, 410, 'This video was deleted to free up space.');
       return serveVideo(req, res, Number(media[1]));
     }
 
@@ -280,6 +304,9 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) fail(res, 500, 'Server error.');
   }
 });
+
+setInterval(enforceStorage, 10 * 60_000).unref();
+enforceStorage();
 
 server.listen(PORT, '0.0.0.0', () => {
   const lan = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
