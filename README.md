@@ -18,6 +18,14 @@ A small private site for you and your friends. Everyone posts one push-up video 
 
 Every push to your GitHub repo redeploys the app automatically.
 
+## Rewards: keys, chests, gems and rest passes
+
+- **One key per finished day.** Hit the day's target and a key lands in your vault. Keys are kept even if you delete the video later.
+- **Chests are a roulette.** 3 keys open a chest and spin the wheel. Each slice is as big as its real chance: 2 gems 40%, 5 gems 25%, 1 key back 15%, **rest pass 10%**, 15 gems 10%. The server rolls the result, the browser only animates it.
+- **Gems** pile up in the vault. **12 gems craft a rest pass**, so you are never stuck on luck alone.
+- **Rest pass = sick day.** Use one on a day you cannot train: the streak survives, but the target does not go up and no key is paid. You can hold 3 passes.
+- Rewards are on the Cloudflare version (`worker/`). The tiny self-hosted `server.js` has the streak and friends but not the vault.
+
 ## Free forever, and storage that never runs out
 
 Everything uses Cloudflare's free plan (Workers, D1 database, KV storage). No card is asked for.

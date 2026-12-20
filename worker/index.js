@@ -3,6 +3,7 @@
 // Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
 import { computeStreak } from '../streak.js';
 import { planRetention, canStore } from '../retention.js';
+import { rollPrize, PRIZES, CHEST_COST, PASS_GEMS, MAX_PASSES } from '../rewards.js';
 
 const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; the browser shrinks bigger videos before upload
 const SESSION_DAYS = 90;
@@ -21,6 +22,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, inviter_id INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, used_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS friends (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b), CHECK (a < b))`,
   `CREATE TABLE IF NOT EXISTS attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS wallet (user_id INTEGER PRIMARY KEY, keys INTEGER NOT NULL DEFAULT 0, gems INTEGER NOT NULL DEFAULT 0, passes INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS earned (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
+  `CREATE TABLE IF NOT EXISTS rests (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
 ];
 let schemaReady = null;
 const ensureSchema = (db) => (schemaReady ??= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { schemaReady = null; throw e; }));
@@ -95,15 +99,34 @@ async function validInvite(db, token) {
 
 async function streakFor(db, userId, today) {
   const rows = await all(db, 'SELECT day, SUM(count) AS c FROM videos WHERE user_id=? GROUP BY day', userId);
-  return computeStreak(new Map(rows.map((r) => [dayToNum(r.day), r.c])), dayToNum(today));
+  const rests = await all(db, 'SELECT day FROM rests WHERE user_id=?', userId);
+  return computeStreak(new Map(rows.map((r) => [dayToNum(r.day), r.c])), dayToNum(today), new Set(rests.map((r) => dayToNum(r.day))));
 }
+
+// ---------- rewards: keys, gems, chests, rest passes ----------
+const chestCost = (env) => Number(env.CHEST_COST) || CHEST_COST;
+async function walletOf(db, userId, env = {}) {
+  await run(db, 'INSERT OR IGNORE INTO wallet(user_id) VALUES(?)', userId);
+  const w = await first(db, 'SELECT keys, gems, passes FROM wallet WHERE user_id=?', userId);
+  return { ...w, prizes: PRIZES, chestCost: chestCost(env), passGems: PASS_GEMS, maxPasses: MAX_PASSES };
+}
+// a completed day pays 1 key, once per day, even if the video is deleted later
+async function payKey(db, userId, day) {
+  const r = await run(db, 'INSERT OR IGNORE INTO earned(user_id, day) VALUES(?,?)', userId, day);
+  if (!r.meta.changes) return false;
+  await walletOf(db, userId);
+  await run(db, 'UPDATE wallet SET keys=keys+1 WHERE user_id=?', userId);
+  return true;
+}
+const randomUnit = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
 async function crewStatus(db, viewerId, today) {
   const ids = [viewerId, ...(await friendIds(db, viewerId))];
   const users = await all(db, `SELECT id, name FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY name`, ...ids);
   const out = await Promise.all(users.map(async (u) => {
     const s = await streakFor(db, u.id, today);
     const t = (await first(db, 'SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=?', u.id)).c;
-    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t };
+    const gems = (await first(db, 'SELECT gems FROM wallet WHERE user_id=?', u.id))?.gems || 0;
+    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t, gems };
   }));
   return out.sort((a, b) => b.streak - a.streak || b.totalPushups - a.totalPushups);
 }
@@ -192,7 +215,7 @@ export default {
         const ids = [user.id, ...(await friendIds(db, user.id))];
         const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted
           FROM videos v JOIN users u ON u.id=v.user_id WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
-        return json({ me: user.name, crew: await crewStatus(db, user.id, today), feed, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+        return json({ me: user.name, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
       }
 
       if (m === 'POST' && p === '/api/videos') {
@@ -217,7 +240,45 @@ export default {
         const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size) VALUES(?,?,?,?,?,?,?,?,?,?)',
           user.id, day, count, method, confidence, duration, key, mime, Date.now(), bytes.byteLength);
         await enforceStorage(env);
-        return json({ ok: true, id: r.meta.last_row_id, streak: await streakFor(db, user.id, day) });
+        const streak = await streakFor(db, user.id, day);
+        const keyEarned = streak.doneToday ? await payKey(db, user.id, day) : false;
+        return json({ ok: true, id: r.meta.last_row_id, streak, keyEarned });
+      }
+
+      // open a chest: costs CHEST_COST keys, the server rolls the roulette (the browser only animates it)
+      if (m === 'POST' && p === '/api/spin') {
+        await walletOf(db, user.id, env);
+        const paid = await run(db, 'UPDATE wallet SET keys=keys-? WHERE user_id=? AND keys>=?', chestCost(env), user.id, chestCost(env));
+        if (!paid.meta.changes) return fail(400, `You need ${chestCost(env)} keys to open a chest. One key comes with every finished day.`);
+        let prize = rollPrize(randomUnit());
+        if (prize.kind === 'pass' && (await walletOf(db, user.id, env)).passes >= MAX_PASSES) prize = { id: 'gems-m', kind: 'gems', n: 5, label: '5 gems', converted: true }; // full of passes: pay gems instead
+        if (prize.kind === 'gems') await run(db, 'UPDATE wallet SET gems=gems+? WHERE user_id=?', prize.n, user.id);
+        else if (prize.kind === 'keys') await run(db, 'UPDATE wallet SET keys=keys+? WHERE user_id=?', prize.n, user.id);
+        else await run(db, 'UPDATE wallet SET passes=passes+1 WHERE user_id=?', user.id);
+        return json({ prize, wallet: await walletOf(db, user.id, env) });
+      }
+
+      // sick day: use a rest pass so today cannot break the streak
+      if (m === 'POST' && p === '/api/rest') {
+        const day = (await req.json().catch(() => ({}))).day;
+        if (!DAY_RE.test(day || '') || Math.abs(dayToNum(day) - dayToNum(new Date().toISOString().slice(0, 10))) > 1) return fail(400, 'Bad date.');
+        const st = await streakFor(db, user.id, day);
+        if (st.restedToday) return fail(400, 'Today is already a rest day.');
+        if (st.doneToday) return fail(400, 'You already finished today, no pass needed.');
+        if (st.streak < 1) return fail(400, 'There is no streak to protect yet.');
+        await walletOf(db, user.id, env);
+        const used = await run(db, 'UPDATE wallet SET passes=passes-1 WHERE user_id=? AND passes>0', user.id);
+        if (!used.meta.changes) return fail(400, 'You have no rest pass. Win one from a chest or craft one from gems.');
+        await run(db, 'INSERT INTO rests(user_id, day) VALUES(?,?)', user.id, day);
+        return json({ ok: true, wallet: await walletOf(db, user.id, env), streak: await streakFor(db, user.id, day) });
+      }
+
+      // craft a rest pass from gems, so it is never only luck
+      if (m === 'POST' && p === '/api/craft') {
+        await walletOf(db, user.id, env);
+        const r = await run(db, 'UPDATE wallet SET gems=gems-?, passes=passes+1 WHERE user_id=? AND gems>=? AND passes<?', PASS_GEMS, user.id, PASS_GEMS, MAX_PASSES);
+        if (!r.meta.changes) return fail(400, `You need ${PASS_GEMS} gems, and can hold at most ${MAX_PASSES} passes.`);
+        return json({ wallet: await walletOf(db, user.id, env) });
       }
 
       const del = /^\/api\/videos\/(\d+)$/.exec(p);
