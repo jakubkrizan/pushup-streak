@@ -260,7 +260,22 @@ export default {
       }
 
       // everything below needs a login (videos too, so only friends can watch them)
-      if (!(p.startsWith('/api/') || p.startsWith('/media/'))) return env.ASSETS.fetch(req);
+      if (!(p.startsWith('/api/') || p.startsWith('/media/'))) {
+        const res = await env.ASSETS.fetch(req);
+        if (p !== '/' && p !== '/index.html') return res;
+        // link previews (WhatsApp, Messenger, iMessage...) need absolute URLs, and an invite link should name who invited you
+        const origin = url.origin, token = url.searchParams.get('invite');
+        let inviter = null;
+        if (token) { try { inviter = (await first(db, 'SELECT u.name FROM invites i JOIN users u ON u.id=i.inviter_id WHERE i.token=? AND i.used_by IS NULL AND i.expires > ?', token, Date.now())) ?.name || null; } catch { inviter = null; } }
+        const title = inviter ? `${inviter} invited you to One More` : 'One More: one more push-up than yesterday';
+        const desc = inviter ? `${inviter} is doing one more push-up every day and wants you in. Film your set, the app counts the reps, friends check your videos. Free, nothing to install.` : null;
+        let rw = new HTMLRewriter()
+          .on('meta[property="og:image"]', { element: (e) => e.setAttribute('content', origin + '/og.png') })
+          .on('meta[property="og:title"]', { element: (e) => e.setAttribute('content', title) })
+          .on('meta[name="twitter:card"]', { element: (e) => e.after(`<meta property="og:url" content="${origin}/">`, { html: true }) });
+        if (desc) rw = rw.on('meta[property="og:description"]', { element: (e) => e.setAttribute('content', desc) }).on('title', { element: (e) => e.setInnerContent(title) });
+        return rw.transform(res);
+      }
       const user = await authUser(req, db);
       if (!user) return fail(401, 'Please log in.');
 

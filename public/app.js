@@ -91,9 +91,9 @@ async function showAuth() {
     h('div', { class: 'lnav' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
       h('div', { class: 'row' }, themeButton(), h('a', { class: 'btn', href: '#join', style: 'min-height:38px;padding:7px 16px;font-size:15px' }, inviteToken ? 'Join' : 'Log in'))),
     h('section', { class: 'hero' },
-      h('h1', {}, 'One more push-up than yesterday. With friends.'),
+      h('h1', {}, inviter ? `${inviter} is doing one more push-up than yesterday. Join in.` : 'One more push-up than yesterday. With friends.'),
       h('p', { class: 'lead' }, 'Day 1 is one push-up, day 2 is two. Film your set, the app counts the reps, and your friends see whether you showed up.'),
-      h('a', { class: 'btn cta', href: '#join' }, inviteToken ? 'Join your friend' : 'Start your streak', ic('arrow_forward'))),
+      h('a', { class: 'btn cta', href: '#join' }, inviter ? `Join ${inviter}` : inviteToken ? 'Join your friend' : 'Start your streak', ic('arrow_forward'))),
     authCard,
 
     h('h2', {}, 'How it works'),
@@ -172,9 +172,19 @@ async function makeInvite() {
     const field = h('input', { type: 'text', readonly: true, value: link, style: 'margin:0' });
     const copy = h('button', {}, ic('content_copy', 'sm'), 'Copy');
     copy.onclick = async () => { try { await navigator.clipboard.writeText(link); } catch { field.select(); document.execCommand('copy'); } copy.replaceChildren(ic('check', 'sm'), 'Copied'); };
+    const text = `I'm doing One More: one more push-up than yesterday. Day 1 is 1 push-up, day 2 is 2, and so on. You film your set, the app counts the reps, and we check each other's videos. Free, no app to install. Join me:\n${link}`;
+    const msgBtn = h('button', { class: 'ghost' }, ic('share', 'sm'), navigator.share ? 'Share message' : 'Copy message');
+    msgBtn.onclick = async () => {
+      if (navigator.share) { try { await navigator.share({ title: 'One More', text, url: link }); } catch { /* cancelled */ } return; }
+      try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+      msgBtn.replaceChildren(ic('check', 'sm'), 'Copied');
+    };
     box.replaceChildren(h('div', { class: 'card invite-card' },
-      h('div', { class: 'mute', style: 'margin-bottom:10px' }, `Send this link to one friend. It works once and expires in ${days} days. When they sign up you are friends.`),
-      h('div', { class: 'row' }, field, copy)));
+      h('div', { class: 'mute', style: 'margin-bottom:10px' }, `Send this to one friend. The link works once and expires in ${days} days. When they sign up you are friends. It shows a preview with the app name and what it is.`),
+      h('div', { class: 'row' }, field, copy),
+      h('p', { class: 'mute', style: 'margin:14px 0 6px' }, 'Or send a ready message that explains the app:'),
+      h('div', { class: 'msgprev' }, text),
+      h('div', { class: 'row', style: 'margin-top:10px' }, msgBtn)));
     field.select();
   } catch (e) { toast(e.message, 'error'); }
 }
