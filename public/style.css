@@ -208,3 +208,15 @@ button.opt:hover:not(:disabled) { border-color: var(--cyan); filter: none; }
 
 .savelink { display: inline-flex; gap: 6px; align-items: center; margin: 8px 0 0; color: var(--text); font-size: 14px; }
 .gone video { width: 100%; border-radius: 8px; }
+/* daily quests */
+.quests { display: grid; gap: 10px; }
+.quest { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.quest.sel { border-color: var(--cyan); }
+.quest .nm { font-weight: 500; }
+.quest .sub { color: var(--mute); font-size: 14px; }
+.qtier { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--mute); margin-bottom: 2px; }
+.qmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 6px; }
+.qmeta .ms { color: var(--cyan); }
+.qbanner { align-items: center; justify-content: space-between; border: 1px solid var(--cyan); border-radius: 8px; margin-bottom: 12px; }
+.qbanner > div { flex: 1; }
+.friendpick .ms { margin-right: 4px; }

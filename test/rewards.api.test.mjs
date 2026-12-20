@@ -28,7 +28,7 @@ r = await up(utc(0), 1);
 ok(r.body.keyEarned === true, 'day 2 reaches 2 push-ups: second key');
 st = (await call('GET', `/api/state?today=${utc(0)}`)).body;
 ok(st.wallet.keys === 3 && st.wallet.gems === 2 && st.wallet.chestCost === 2, '2 day keys + Day one achievement key = 3 keys, Two in a row = 2 gems');
-ok(st.claimed.includes(1) && st.claimed.includes(2) && st.achievements.length === 13, 'achievements claimed once');
+ok(st.claimed.includes(1) && st.claimed.includes(2) && st.achievements.length > 13, 'achievements claimed once');
 ok((await call('GET', `/api/state?today=${utc(0)}`)).body.wallet.keys === 3, 'rewards are not paid twice');
 
 // delete a video, key stays

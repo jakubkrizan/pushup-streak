@@ -54,7 +54,7 @@ const id2 = r.b.status === 'pending' && (await state(alice)).feed[0].id;
 r = await call(bob, 'POST', `/api/videos/${id2}/review`, { verdict: 'approve' });
 ok(r.s === 200 && r.b.owner.keyEarned === true && r.b.owner.streak.doneToday, 'one tap approve: day done, key paid to the owner');
 st = await state(alice);
-ok(me(st).streak === 2 && st.wallet.keys === 3 && st.wallet.gems === 2, 'streak 2, keys (2 days + Day one reward) and 2 gems (Two in a row)');
+ok(me(st).streak === 2 && st.wallet.keys === 3 && st.wallet.gems === 5, 'streak 2, keys (2 days + Day one reward) and 5 gems (Two in a row + First friend)');
 ok(st.claimed.includes(1) && st.claimed.includes(2), 'achievements paid once');
 
 // nobody looked: a confident video counts after the waiting time

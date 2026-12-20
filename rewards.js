@@ -1,9 +1,9 @@
 // Reward rules. Pure functions, shared by the Worker and the tests.
-//  - Every completed day earns 1 key. A chest costs CHEST_COST keys.
+//  - Every completed day earns 1 key. A chest costs CHEST_COST key (1).
 //  - A chest is a roulette. Each prize's share of the wheel is its real chance.
 //  - A rest pass (sick day) keeps the streak alive for one missed day. You can win it (10%)
 //    or craft one for PASS_GEMS gems, so it is never pure luck.
-export const CHEST_COST = 3;
+export const CHEST_COST = 1;
 export const PASS_GEMS = 12;
 export const MAX_PASSES = 3;
 
@@ -51,3 +51,39 @@ export const dareReward = (cost) => Math.floor(cost / 2);
 export const DAY_OFF_BASE = 100;
 export const DAY_OFF_STEP = 50;
 export const dayOffPrice = (restsLast7Days) => DAY_OFF_BASE + DAY_OFF_STEP * restsLast7Days;
+
+// ---------- daily quests ----------
+// Three quests a day (easy, medium, hard), the same for everyone, picked at random from the date. Each one is a push-up style
+// filmed and posted like a normal video; a friend checks it; the gems are paid when it is accepted. Do them as often as you like
+// (up to QUEST_CAP_PER_DAY paid ones a day, so one day's grind has an end).
+export const QUEST_CAP_PER_DAY = 12;
+export const QUEST_TIERS = [
+  { tier: 1, label: 'Easy', gems: 6, reps: [8, 12] },
+  { tier: 2, label: 'Medium', gems: 12, reps: [10, 16] },
+  { tier: 3, label: 'Hard', gems: 22, reps: [12, 20] },
+];
+export const QUEST_TYPES = [
+  { id: 'wide', tier: 1, name: 'Wide grip', text: 'Wide-grip push-ups: hands well outside your shoulders' },
+  { id: 'close', tier: 1, name: 'Close grip', text: 'Close-grip push-ups: hands just inside your shoulders' },
+  { id: 'stagger', tier: 1, name: 'Staggered hands', text: 'One hand a palm further forward than the other. Swap sides halfway' },
+  { id: 'slow', tier: 2, name: 'Slow reps', text: 'Slow reps: 3 seconds down, 1 second up' },
+  { id: 'pause', tier: 2, name: 'Bottom pause', text: 'Pause for 2 seconds at the bottom of every rep' },
+  { id: 'diamond', tier: 2, name: 'Diamond', text: 'Diamond push-ups: hands together under your chest' },
+  { id: 'feet', tier: 3, name: 'Feet up', text: 'Feet up on a chair or a step' },
+  { id: 'archer', tier: 3, name: 'Archer', text: 'Archer push-ups: shift your weight to one arm and keep the other arm straight, then switch' },
+  { id: 'tempo', tier: 3, name: 'Slow and paused', text: '3 seconds down, 2 seconds pause at the bottom, then up' },
+];
+function seeded(str) { // small deterministic random generator from a string
+  let h = 1779033703 ^ str.length;
+  for (let i = 0; i < str.length; i++) { h = Math.imul(h ^ str.charCodeAt(i), 3432918353); h = (h << 13) | (h >>> 19); }
+  return () => { h = Math.imul(h ^ (h >>> 16), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
+}
+export function questsFor(day) {
+  const rnd = seeded('quests:' + day);
+  return QUEST_TIERS.map((t) => {
+    const pool = QUEST_TYPES.filter((q) => q.tier === t.tier);
+    const type = pool[Math.floor(rnd() * pool.length)];
+    const reps = t.reps[0] + Math.floor(rnd() * (t.reps[1] - t.reps[0] + 1));
+    return { id: `${day}:${type.id}`, type: type.id, tier: t.tier, label: t.label, name: type.name, text: type.text, reps, gems: t.gems };
+  });
+}

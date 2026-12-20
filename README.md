@@ -21,14 +21,28 @@ Every push to your GitHub repo redeploys the app automatically.
 ## Rewards: keys, chests, gems and rest passes
 
 - **One key per finished day.** Hit the day's target and a key lands in your vault. Keys are kept even if you delete the video later.
-- **Chests are a roulette.** 3 keys open a chest and spin the wheel. Each slice is as big as its real chance: 2 gems 40%, 5 gems 25%, 1 key back 15%, **rest pass 10%**, 15 gems 8%, 3 keys 5%, a title 7%. The server rolls the result, the browser only animates it.
+- **Chests are a roulette.** **1 key** opens a chest and spins the wheel. Each slice is as big as its real chance: 2 gems 40%, 5 gems 25%, 1 key back 15%, **rest pass 10%**, 15 gems 8%, 3 keys 5%, a title 7%. The server rolls the result, the browser only animates it.
 - **Gems** pile up in the vault. **12 gems craft a rest pass**, so you are never stuck on luck alone.
 - **Rest pass = sick day.** Use one on a day you cannot train: the streak survives, but the target does not go up and no key is paid. You can hold 3 passes.
 - Rewards are on the Cloudflare version (`worker/`). The tiny self-hosted `server.js` has the streak and friends but not the vault.
 
 ## Achievements
 
-13 milestones from your best streak, each paying a one-time reward: **1, 2, 5, 10, 20, 30, 50, 100, 150, 200, 250, 300 and 366 days** (a full leap year). Day one pays a key, day 10 a rest pass, day 100 five keys, 25 gems and a pass, and a full year 15 keys, 100 gems and two passes. A rest pass you cannot hold (you can carry 3) pays gems instead.
+35 milestones, each paying a one-time reward. The harder it is, the more it pays (and the hardest also give an exclusive title). A rest pass you cannot hold (you can carry 3) pays gems instead.
+
+- **Streak** (your best streak): 1, 2, 5, 10, 20, 30, 50, 100, 150, 200, 250, 300 and 366 days. Day one pays a key; day 100 pays 8 keys, 80 gems, a pass and the title *Centurion*; a full year pays 30 keys, 500 gems, 3 passes and *Leap Year Legend*.
+- **Total push-ups**: 100, 250, 500, 1,000, 2,500, 5,000, 10,000 (the last: 20 keys, 400 gems, 3 passes, *Ten Thousand*).
+- **Most in one day**: 25, 50, **100**, 150, 200. A hundred in a day pays 6 keys, 90 gems, a pass and *Hundred in a Day*.
+- **Quests finished**: 1, 10, 50, 100, 250.
+- **Friends**: 1, 5, 10. **Groups**: join one, be in three.
+
+## Daily quests
+
+Every day there are three quests, the same for everyone: one easy, one medium, one hard push-up style (wide grip, slow reps, diamond, feet up, archer...) with a rep target. Pick one, film it, post it as a quest video. A friend checks that it was done in that style and the gems are paid when they accept it (6 / 12 / 22 gems). You can do them as many times as you like, up to 12 paid quests a day. A quest needs a friend to check it, so it is switched off until you have one. Quest videos also count towards the day's streak. Quests are picked from the date, so they cost no storage.
+
+## Groups
+
+Make as many groups as you like (up to 8 each, 20 people per group): gym mates, work, family. Invite from inside a group and the new person is friends with everyone in it. The list of friends and the feed can be filtered per group. Leaving a group keeps the friendships. The friend list is still what decides who sees what.
 
 ## Friends check each other's push-ups
 

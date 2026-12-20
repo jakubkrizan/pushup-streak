@@ -3,13 +3,14 @@
 // Same API as server.js (the self-hosted Node version). Deployed from GitHub, nothing runs on your PC.
 import { computeStreak } from '../streak.js';
 import { planRetention, canStore } from '../retention.js';
-import { dayOffPrice, EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward } from '../rewards.js';
+import { dayOffPrice, EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward, questsFor, QUEST_CAP_PER_DAY } from '../rewards.js';
 import { rollPrize, PRIZES, TITLES, TITLE_DUPLICATE_GEMS, PASS_EXCESS_GEMS, CHEST_COST, PASS_GEMS, MAX_PASSES } from '../rewards.js';
-import { ACHIEVEMENTS } from '../achievements.js';
+import { ACHIEVEMENTS, ACH_UNIT } from '../achievements.js';
 
 const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; the browser shrinks bigger videos before upload
 const SESSION_DAYS = 90;
 const INVITE_DAYS = 7;
+const MAX_CREWS = 8, MAX_CREW_SIZE = 20; // groups per person, people per group
 // Storage guard (see retention.js): oldest videos get a warning, then are deleted 2 days later.
 const limitBytes = (env) => Number(env.STORAGE_LIMIT_MB || 800) * 1048576; // KV free tier is 1 GB, keep headroom
 const graceMs = (env) => Number(env.RETENTION_GRACE_SECONDS || 172800) * 1000;
@@ -32,6 +33,11 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS claimed (user_id INTEGER NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (user_id, d))`,
   `CREATE TABLE IF NOT EXISTS titles (user_id INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY (user_id, title))`,
   `CREATE TABLE IF NOT EXISTS rests (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
+  // groups ("crews" in the code): a named set of friends. Joining one makes you friends with everyone in it.
+  `CREATE TABLE IF NOT EXISTS crews (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS crew_members (crew_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (crew_id, user_id))`,
+  // one row per paid quest video
+  `CREATE TABLE IF NOT EXISTS quest_done (video_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, day TEXT NOT NULL, quest TEXT NOT NULL, gems INTEGER NOT NULL)`,
 ];
 // columns added after the first release: an existing database gets them here (a duplicate-column error just means it is already there)
 const MIGRATE = [
@@ -40,6 +46,8 @@ const MIGRATE = [
   `ALTER TABLE videos ADD COLUMN review_reason TEXT`,
   `ALTER TABLE videos ADD COLUMN review_note TEXT`,
   `ALTER TABLE videos ADD COLUMN reviewed_at INTEGER`,
+  `ALTER TABLE videos ADD COLUMN quest TEXT`,
+  `ALTER TABLE invites ADD COLUMN crew_id INTEGER`,
 ];
 let schemaReady = null;
 const ensureSchema = (db) => (schemaReady ??= (async () => {
@@ -159,8 +167,24 @@ async function makeFriends(db, x, y) {
   if (x !== y) await run(db, 'INSERT OR IGNORE INTO friends(a,b) VALUES(?,?)', Math.min(x, y), Math.max(x, y));
 }
 const friendIds = async (db, id) => (await all(db, 'SELECT CASE WHEN a=?1 THEN b ELSE a END AS f FROM friends WHERE a=?1 OR b=?1', id)).map((r) => r.f);
+// groups
+const crewSize = async (db, id) => (await first(db, 'SELECT COUNT(*) c FROM crew_members WHERE crew_id=?', id)).c;
+const myCrews = async (db, userId) => all(db, 'SELECT c.id, c.name FROM crews c JOIN crew_members m ON m.crew_id=c.id WHERE m.user_id=? ORDER BY c.id', userId);
+// joining a group makes you friends with every member (the friend list is what decides who sees what). Returns an error text or null.
+async function joinCrew(db, crewId, userId) {
+  if (!crewId) return null;
+  const crew = await first(db, 'SELECT id FROM crews WHERE id=?', crewId);
+  if (!crew) return null; // the group was deleted meanwhile: the invite still makes you friends with the inviter
+  const members = (await all(db, 'SELECT user_id FROM crew_members WHERE crew_id=?', crewId)).map((r) => r.user_id);
+  if (members.includes(userId)) return null;
+  if (members.length >= MAX_CREW_SIZE) return 'This group is full.';
+  if ((await first(db, 'SELECT COUNT(*) c FROM crew_members WHERE user_id=?', userId)).c >= MAX_CREWS) return `You are already in ${MAX_CREWS} groups.`;
+  await run(db, 'INSERT OR IGNORE INTO crew_members(crew_id,user_id) VALUES(?,?)', crewId, userId);
+  for (const m of members) await makeFriends(db, userId, m);
+  return null;
+}
 async function validInvite(db, token) {
-  const inv = await first(db, 'SELECT i.*, u.name AS inviter FROM invites i JOIN users u ON u.id=i.inviter_id WHERE token=?', String(token || ''));
+  const inv = await first(db, 'SELECT i.*, u.name AS inviter, c.name AS crew FROM invites i JOIN users u ON u.id=i.inviter_id LEFT JOIN crews c ON c.id=i.crew_id WHERE token=?', String(token || ''));
   return inv && inv.used_by == null && inv.expires > Date.now() ? inv : null;
 }
 
@@ -193,14 +217,26 @@ async function addReward(db, userId, r, env) {
   const w = await walletOf(db, userId, env);
   const room = Math.max(0, MAX_PASSES - w.passes), givePass = Math.min(room, r.passes || 0), extra = (r.passes || 0) - givePass;
   await run(db, 'UPDATE wallet SET keys=keys+?, gems=gems+?, passes=passes+? WHERE user_id=?', r.keys || 0, (r.gems || 0) + extra * PASS_EXCESS_GEMS, givePass, userId);
+  if (r.title) await run(db, 'INSERT OR IGNORE INTO titles(user_id, title) VALUES(?,?)', userId, r.title);
 }
-// each achievement pays once, the first time your best streak reaches it
+// what each kind of achievement counts
+async function achProgress(db, userId, best) {
+  return {
+    streak: best,
+    total: (await first(db, "SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=? AND review_status='approved'", userId)).c,
+    day: (await first(db, "SELECT COALESCE(MAX(s),0) c FROM (SELECT SUM(count) s FROM videos WHERE user_id=? AND review_status='approved' GROUP BY day)", userId)).c,
+    quests: (await first(db, 'SELECT COUNT(*) c FROM quest_done WHERE user_id=?', userId)).c,
+    friends: (await friendIds(db, userId)).length,
+    groups: (await first(db, 'SELECT COUNT(*) c FROM crew_members WHERE user_id=?', userId)).c,
+  };
+}
+// each achievement pays once, the first time you reach it
 async function grantAchievements(db, env, userId, best) {
-  const got = [];
+  const got = [], prog = await achProgress(db, userId, best);
   for (const a of ACHIEVEMENTS) {
-    if (best < a.d) break;
-    const r = await run(db, 'INSERT OR IGNORE INTO claimed(user_id, d) VALUES(?,?)', userId, a.d);
-    if (r.meta.changes) { await addReward(db, userId, a.reward, env); got.push({ d: a.d, name: a.name, icon: a.icon, reward: a.reward }); }
+    if (prog[a.kind] < a.at) continue;
+    const r = await run(db, 'INSERT OR IGNORE INTO claimed(user_id, d) VALUES(?,?)', userId, a.id);
+    if (r.meta.changes) { await addReward(db, userId, a.reward, env); got.push({ id: a.id, name: a.name, icon: a.icon, reward: a.reward }); }
   }
   return got;
 }
@@ -214,7 +250,16 @@ async function completeExtras(db, env, userId, day) {
   for (const d of await all(db, "SELECT id, to_id, cost FROM dares WHERE to_id=? AND day=? AND kind='extra' AND status='open'", userId, day)) await payDare(db, env, d);
 }
 // a video dare is done when the video that carries it is approved
+async function payQuest(db, env, videoId) {
+  const v = await first(db, 'SELECT user_id, day, quest, count FROM videos WHERE id=? AND quest IS NOT NULL', videoId);
+  const q = v && questsFor(v.day).find((x) => x.id === v.quest);
+  if (!q || v.count < q.reps) return;
+  if ((await first(db, 'SELECT COUNT(*) c FROM quest_done WHERE user_id=? AND day=?', v.user_id, v.day)).c >= QUEST_CAP_PER_DAY) return;
+  const r = await run(db, 'INSERT OR IGNORE INTO quest_done(video_id,user_id,day,quest,gems) VALUES(?,?,?,?,?)', videoId, v.user_id, v.day, q.id, q.gems);
+  if (r.meta.changes) await addReward(db, v.user_id, { gems: q.gems }, env);
+}
 async function completeVideoDares(db, env, videoId) {
+  await payQuest(db, env, videoId);
   for (const d of await all(db, "SELECT id, to_id, cost FROM dares WHERE video_id=? AND kind='challenge' AND status='open'", videoId)) await payDare(db, env, d);
 }
 
@@ -228,7 +273,7 @@ async function settle(db, env, userId, day) {
 
 // ---------- friend review ----------
 const restsLast7 = async (db, userId, today) => (await first(db, 'SELECT COUNT(*) c FROM rests WHERE user_id=? AND day>?', userId, new Date(Date.parse(today + 'T00:00:00Z') - 7 * 864e5).toISOString().slice(0, 10))).c;
-const REVIEW_REASONS = { expired: 'Nobody reviewed it in 7 days', dare: 'Did not do the dare', knees: 'Knees on the floor', depth: 'Not low enough', body: 'Body not straight', count: 'Fewer reps than the app counted', cut: 'Video is cut or sped up', other: 'Something else' };
+const REVIEW_REASONS = { expired: 'Nobody reviewed it in 7 days', dare: 'Did not do the dare', quest: 'Not the quest push-up style', knees: 'Knees on the floor', depth: 'Not low enough', body: 'Body not straight', count: 'Fewer reps than the app counted', cut: 'Video is cut or sped up', other: 'Something else' };
 // a friend has 24 h to look. If the app was confident and nobody did, it counts. A removed video cannot be reviewed, so it counts too.
 async function sweepReviews(db, env) {
   const limit = Date.now() - (Number(env.REVIEW_AUTO_SECONDS) || 86400) * 1000;
@@ -256,7 +301,10 @@ async function crewStatus(db, viewerId, today) {
     const pendingToday = (await first(db, "SELECT COALESCE(SUM(count),0) c FROM videos WHERE user_id=? AND day=? AND review_status='pending'", u.id, today)).c;
     const title = (await first(db, 'SELECT title FROM titles WHERE user_id=? ORDER BY rowid DESC LIMIT 1', u.id))?.title || null;
     const gems = (await first(db, 'SELECT gems FROM wallet WHERE user_id=?', u.id))?.gems || 0;
-    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t, gems, pendingToday, title };
+    const inCrews = (await all(db, 'SELECT crew_id FROM crew_members WHERE user_id=?', u.id)).map((r) => r.crew_id);
+    const ach = (await first(db, 'SELECT COUNT(*) c FROM claimed WHERE user_id=?', u.id)).c;
+    const questsToday = (await first(db, 'SELECT COUNT(*) c FROM quest_done WHERE user_id=? AND day=?', u.id, today)).c;
+    return { name: u.name, ...s, todayPushups: s.todayCount, totalPushups: t, gems, pendingToday, title, inCrews, ach, questsToday };
   }));
   return out.sort((a, b) => b.streak - a.streak || b.totalPushups - a.totalPushups);
 }
@@ -299,7 +347,7 @@ export default {
         const salt = randomHex(16);
         const r = await run(db, 'INSERT INTO users(name,salt,hash,created) VALUES(?,?,?,?)', name.trim(), salt, await hashPin(pin, salt, iters(env)), Date.now());
         const uid = r.meta.last_row_id;
-        if (inv) { await makeFriends(db, uid, inv.inviter_id); await run(db, 'UPDATE invites SET used_by=? WHERE token=?', uid, inv.token); }
+        if (inv) { await makeFriends(db, uid, inv.inviter_id); await joinCrew(db, inv.crew_id, uid); await run(db, 'UPDATE invites SET used_by=? WHERE token=?', uid, inv.token); }
         return json({ ok: true, name: name.trim() }, 200, await startSession(db, uid));
       }
 
@@ -320,7 +368,7 @@ export default {
       const prev = /^\/api\/invite\/([\w-]+)$/.exec(p);
       if (m === 'GET' && prev) {
         const inv = await validInvite(db, prev[1]);
-        return inv ? json({ inviter: inv.inviter }) : fail(404, 'This invite link is expired or was already used.');
+        return inv ? json({ inviter: inv.inviter, crew: inv.crew || null }) : fail(404, 'This invite link is expired or was already used.');
       }
 
       // everything below needs a login (videos too, so only friends can watch them)
@@ -329,9 +377,9 @@ export default {
         if (p !== '/' && p !== '/index.html') return res;
         // link previews (WhatsApp, Messenger, iMessage...) need absolute URLs, and an invite link should name who invited you
         const origin = url.origin, token = url.searchParams.get('invite');
-        let inviter = null;
-        if (token) { try { inviter = (await first(db, 'SELECT u.name FROM invites i JOIN users u ON u.id=i.inviter_id WHERE i.token=? AND i.used_by IS NULL AND i.expires > ?', token, Date.now())) ?.name || null; } catch { inviter = null; } }
-        const title = inviter ? `${inviter} invited you to One More` : 'One More: one more push-up than yesterday';
+        let inviter = null, crewName = null;
+        if (token) { try { const r = await first(db, 'SELECT u.name, c.name AS crew FROM invites i JOIN users u ON u.id=i.inviter_id LEFT JOIN crews c ON c.id=i.crew_id WHERE i.token=? AND i.used_by IS NULL AND i.expires > ?', token, Date.now()); inviter = r?.name || null; crewName = r?.crew || null; } catch { inviter = null; } }
+        const title = inviter ? (crewName ? `${inviter} invited you to ${crewName} on One More` : `${inviter} invited you to One More`) : 'One More: one more push-up than yesterday';
         const desc = inviter ? `${inviter} is doing one more push-up every day and wants you in. Film your set, the app counts the reps, friends check your videos. Free, nothing to install.` : null;
         let rw = new HTMLRewriter()
           .on('meta[property="og:image"]', { element: (e) => e.setAttribute('content', origin + '/og.png') })
@@ -344,9 +392,35 @@ export default {
       if (!user) return fail(401, 'Please log in.');
 
       if (m === 'POST' && p === '/api/invites') {
+        const crewId = Number((await bodyJson(req)).crew_id) || null;
+        let crew = null;
+        if (crewId) {
+          crew = await first(db, 'SELECT c.id, c.name FROM crews c JOIN crew_members m ON m.crew_id=c.id WHERE c.id=? AND m.user_id=?', crewId, user.id);
+          if (!crew) return fail(404, 'You are not in that group.');
+          if ((await crewSize(db, crewId)) >= MAX_CREW_SIZE) return fail(400, 'This group is full.');
+        }
         const token = randomHex(16);
-        await run(db, 'INSERT INTO invites(token,inviter_id,created,expires) VALUES(?,?,?,?)', token, user.id, Date.now(), Date.now() + INVITE_DAYS * 864e5);
-        return json({ token, days: INVITE_DAYS });
+        await run(db, 'INSERT INTO invites(token,inviter_id,created,expires,crew_id) VALUES(?,?,?,?,?)', token, user.id, Date.now(), Date.now() + INVITE_DAYS * 864e5, crew ? crew.id : null);
+        return json({ token, days: INVITE_DAYS, crew: crew ? crew.name : null });
+      }
+
+      // groups: make one, leave one
+      if (m === 'POST' && p === '/api/crews') {
+        const name = String((await bodyJson(req)).name || '').trim();
+        if (!/^[\w .'-]{2,24}$/.test(name)) return fail(400, 'Group name: 2-24 letters, numbers or spaces.');
+        if ((await first(db, 'SELECT COUNT(*) c FROM crew_members WHERE user_id=?', user.id)).c >= MAX_CREWS) return fail(400, `You can be in ${MAX_CREWS} groups at most.`);
+        const r = await run(db, 'INSERT INTO crews(name,owner_id,created) VALUES(?,?,?)', name, user.id, Date.now());
+        await run(db, 'INSERT INTO crew_members(crew_id,user_id) VALUES(?,?)', r.meta.last_row_id, user.id);
+        await grantAchievements(db, env, user.id, (await streakFor(db, user.id, new Date().toISOString().slice(0, 10))).best);
+        return json({ ok: true, id: r.meta.last_row_id, name });
+      }
+      const leave = /^\/api\/crews\/(\d+)\/leave$/.exec(p);
+      if (m === 'POST' && leave) {
+        const id = Number(leave[1]);
+        const gone = await run(db, 'DELETE FROM crew_members WHERE crew_id=? AND user_id=?', id, user.id);
+        if (!gone.meta.changes) return fail(404, 'You are not in that group.');
+        if (!(await crewSize(db, id))) await run(db, 'DELETE FROM crews WHERE id=?', id); // the last one out closes it; friendships stay
+        return json({ ok: true });
       }
 
       if (m === 'POST' && p === '/api/invite/accept') {
@@ -354,9 +428,11 @@ export default {
         const inv = await validInvite(db, token);
         if (!inv) return fail(400, 'This invite link is expired or was already used.');
         if (inv.inviter_id === user.id) return fail(400, 'That is your own invite link. Send it to a friend.');
+        const full = await joinCrew(db, inv.crew_id, user.id);
+        if (full) return fail(400, full);
         await makeFriends(db, user.id, inv.inviter_id);
         await run(db, 'UPDATE invites SET used_by=? WHERE token=?', user.id, inv.token);
-        return json({ ok: true, friend: inv.inviter });
+        return json({ ok: true, friend: inv.inviter, crew: inv.crew || null });
       }
 
       if (m === 'GET' && p === '/api/me') return json({ name: user.name });
@@ -370,17 +446,23 @@ export default {
         const st = await streakFor(db, user.id, today);
         const unlocked = await grantAchievements(db, env, user.id, st.best);
         const claimed = (await all(db, 'SELECT d FROM claimed WHERE user_id=?', user.id)).map((r) => r.d);
-        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted,
+        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted, v.quest,
             v.review_status, v.review_reason, v.review_note, v.reviewed_at, r.name AS reviewer
           FROM videos v JOIN users u ON u.id=v.user_id LEFT JOIN users r ON r.id=v.reviewer_id
           WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
         const fids = feed.map((v) => v.id);
         const carried = fids.length ? await all(db, `SELECT d.video_id, d.challenge, d.status, u.name AS from_name FROM dares d JOIN users u ON u.id=d.from_id WHERE d.kind='challenge' AND d.video_id IN (${fids.map(() => '?').join(',')})`, ...fids) : [];
+        for (const v of feed) { const q = v.quest && questsFor(v.day).find((x) => x.id === v.quest); v.quest = q ? { name: q.name, text: q.text, reps: q.reps, gems: q.gems } : null; }
         for (const v of feed) v.dares = carried.filter((d) => d.video_id === v.id).map((d) => ({ from: d.from_name, text: CHALLENGES.find((c) => c.id === d.challenge)?.text || d.challenge, status: d.status }));
         const dareRow = (d) => ({ id: d.id, kind: d.kind, extra: d.extra, text: d.kind === 'extra' ? `${d.extra} more push-ups` : CHALLENGES.find((c) => c.id === d.challenge)?.text, cost: d.cost, status: d.status, reward: dareReward(d.cost), other: d.other });
         const incoming = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.from_id WHERE d.to_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
         const sent = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.to_id WHERE d.from_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
-        return json({ me: user.name, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+        const crews = await Promise.all((await myCrews(db, user.id)).map(async (c) => ({ ...c, members: (await all(db, 'SELECT u.name FROM crew_members m JOIN users u ON u.id=m.user_id WHERE m.crew_id=? ORDER BY u.name', c.id)).map((r) => r.name) })));
+        const doneToday = (await all(db, 'SELECT quest, COUNT(*) n FROM quest_done WHERE user_id=? AND day=? GROUP BY quest', user.id, today));
+        const paidToday = doneToday.reduce((t, r) => t + r.n, 0);
+        const quests = { today: questsFor(today).map((q) => ({ ...q, done: doneToday.find((r) => r.quest === q.id)?.n || 0 })), paidToday, cap: QUEST_CAP_PER_DAY, needsFriend: !(await friendIds(db, user.id)).length };
+        const progress = await achProgress(db, user.id, st.best);
+        return json({ me: user.name, crews, quests, progress, achUnits: ACH_UNIT, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
       }
 
       if (m === 'POST' && p === '/api/videos') {
@@ -395,6 +477,14 @@ export default {
         if (!Number.isInteger(count) || count < 0 || count > 500) return fail(400, 'Bad count.');
         if (!/^video\/[\w.+-]+$/.test(mime)) return fail(400, 'Send a video file.');
         if (!len || len > MAX_BYTES || !req.body) return fail(413, `Video must be under ${MAX_BYTES / 1048576} MB.`);
+        const questId = (url.searchParams.get('quest') || '').slice(0, 40);
+        let quest = null;
+        if (questId) {
+          quest = questsFor(day).find((q) => q.id === questId);
+          if (!quest) return fail(400, 'That quest is not on today\'s list.');
+          if (count < quest.reps) return fail(400, `This quest needs at least ${quest.reps} push-ups in the video.`);
+          if (env.REQUIRE_REVIEW !== '0' && !(await friendIds(db, user.id)).length) return fail(400, 'A friend has to check a quest video. Invite a friend first.');
+        }
         const waiting = (await first(db, "SELECT COUNT(*) c FROM videos WHERE user_id=? AND review_status='pending'", user.id)).c;
         if (waiting >= 5) return fail(429, 'You already have 5 videos waiting for a friend to review. Wait for them first.');
         await enforceStorage(env);
@@ -408,8 +498,8 @@ export default {
         // nobody needs to watch a video that counts at once, so it is not stored at all (the person keeps it on their own device)
         const stored = !(status === 'approved' && dropAfterReview(env));
         if (stored) await env.VIDEOS.put(key, bytes);
-        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-          user.id, day, count, method, confidence, duration, stored ? key : '', mime, Date.now(), stored ? bytes.byteLength : 0, status, stored ? 0 : 1);
+        const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status,deleted,quest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          user.id, day, count, method, confidence, duration, stored ? key : '', mime, Date.now(), stored ? bytes.byteLength : 0, status, stored ? 0 : 1, quest ? quest.id : null);
         await enforceStorage(env);
         await run(db, "UPDATE dares SET video_id=? WHERE to_id=? AND day=? AND kind='challenge' AND status='open' AND video_id IS NULL", r.meta.last_row_id, user.id, day);
         if (status === 'approved') await completeVideoDares(db, env, r.meta.last_row_id);
