@@ -49,6 +49,7 @@ Make as many groups as you like (up to 8 each, 20 people per group): gym mates, 
 - Nobody has to approve your video. The app counts it and it counts at once.
 - For 24 hours a friend can watch the video and report it. They have to say why: a reason is always required (knees on the floor, not low enough, body not straight, fewer reps than counted, cut or sped up, did not do the dare or quest, or something else, in their own words).
 - The app then checks the reason. It must be a real, specific sentence, and it must agree with what the counter measured (for example "I counted 7" against a count of 12 holds up, "I counted 15" does not). The more sure the counter was, the more specific the friend has to be. If the reason holds up, the video is rejected and no longer counts. If not, it stays, and the friend is told why.
+- If the app counted too many (it said 12, you did 10), a friend who watched the video can tap "Fix the count" and set the right number. Only lower, and not below half of what the app counted (below that, report the video). One say per friend; the card shows who changed it and from what.
 - A friend whose reports are turned down three times in a day has to wait until tomorrow. Each friend can report a video once.
 - Gems for quests and video dares are paid when the 24 hours are over, so a rejected video never pays. A key already earned for the day is kept.
 - The check is rule-based, not a language model: it cannot see the video itself. It is a free, built-in judge you can swap for a stronger one later.

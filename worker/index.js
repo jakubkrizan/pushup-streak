@@ -50,6 +50,8 @@ const MIGRATE = [
   `ALTER TABLE videos ADD COLUMN review_note TEXT`,
   `ALTER TABLE videos ADD COLUMN reviewed_at INTEGER`,
   `ALTER TABLE videos ADD COLUMN quest TEXT`,
+  `ALTER TABLE videos ADD COLUMN recount_from INTEGER`,
+  `ALTER TABLE videos ADD COLUMN recount_by INTEGER`,
   `ALTER TABLE invites ADD COLUMN crew_id INTEGER`,
 ];
 let schemaReady = null;
@@ -323,8 +325,8 @@ async function crewStatus(db, viewerId, today) {
 // the video list with everything a card needs: quest, carried dares, my own report
 async function buildFeed(db, viewerId, ids, limit) {
   const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted, v.quest,
-      v.review_status, v.review_reason, v.review_note, v.reviewed_at, r.name AS reviewer
-    FROM videos v JOIN users u ON u.id=v.user_id LEFT JOIN users r ON r.id=v.reviewer_id
+      v.review_status, v.review_reason, v.review_note, v.reviewed_at, r.name AS reviewer, v.recount_from, c.name AS recounter
+    FROM videos v JOIN users u ON u.id=v.user_id LEFT JOIN users r ON r.id=v.reviewer_id LEFT JOIN users c ON c.id=v.recount_by
     WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT ${limit}`, ...ids);
   const fids = feed.map((v) => v.id);
   const carried = fids.length ? await all(db, `SELECT d.video_id, d.challenge, d.status, u.name AS from_name FROM dares d JOIN users u ON u.id=d.from_id WHERE d.kind='challenge' AND d.video_id IN (${fids.map(() => '?').join(',')})`, ...fids) : [];
@@ -626,6 +628,25 @@ export default {
         await dropFile(db, env, v.id);
         await settle(db, env, v.user_id, v.day);
         return json({ ok: true, upheld: true, why: verdict.why });
+      }
+
+      // a friend watched the video and counted fewer push-ups than the app did: they set the right number, the video keeps counting with it.
+      // Only down, and not by more than half (for more than that, report the video). One say per friend and video.
+      const rec = /^\/api\/videos\/(\d+)\/recount$/.exec(p);
+      if (m === 'POST' && rec) {
+        const v = await first(db, 'SELECT id, user_id, day, count, review_status, review_reason, deleted, recount_from FROM videos WHERE id=?', Number(rec[1]));
+        if (!v || !(await friendIds(db, user.id)).includes(v.user_id)) return fail(404, 'not found');
+        if (v.review_status !== 'approved' || v.review_reason !== 'ai' || v.deleted) return fail(400, 'The time to change this count is over.');
+        const b = await req.json().catch(() => ({}));
+        if (!b.watched) return fail(400, 'Watch the video before you change its count.');
+        const n = Number(b.count);
+        if (!Number.isInteger(n) || n >= v.count) return fail(400, `Pick a number below ${v.count}. You can only lower it.`);
+        if (n < Math.max(1, Math.ceil(v.count / 2))) return fail(400, 'That is far below the app count. If the video is not real, report it with a reason instead.');
+        if (v.recount_from != null) return fail(400, 'A friend already corrected this count.');
+        if ((await first(db, 'SELECT COUNT(*) c FROM reports WHERE video_id=? AND user_id=?', v.id, user.id)).c) return fail(400, 'You already reviewed this video.');
+        await run(db, 'INSERT INTO reports(video_id,user_id,reason,note,upheld,why,created) VALUES(?,?,?,?,?,?,?)', v.id, user.id, 'count', String(n), 1, `You set the count to ${n}.`, Date.now());
+        await run(db, "UPDATE videos SET recount_from=count, recount_by=?, count=? WHERE id=? AND review_status='approved' AND recount_from IS NULL", user.id, n, v.id);
+        return json({ ok: true, count: n, ...(await settle(db, env, v.user_id, v.day)) });
       }
 
       // gem shop: buy a day off. Same effect as a rest pass for today, but it costs a lot of gems.

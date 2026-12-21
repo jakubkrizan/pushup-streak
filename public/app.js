@@ -679,6 +679,7 @@ function reviewChips(v) {
   else if (v.review_status === 'rejected') out.push(h('div', { class: 'chip bad' }, ic('block', 'sm'), v.reviewer ? `${v.reviewer} reported it: ${state.reviewReasons[v.review_reason] || 'not accepted'}${v.review_note ? ` ("${v.review_note}")` : ''}. The app checked the reason and agreed. It does not count.` : `${state.reviewReasons[v.review_reason] || 'Not accepted'}. It does not count.`));
   else if (v.review_reason === 'ai' || v.review_reason === 'ai-final' || v.review_reason === 'auto') out.push(h('div', { class: 'chip' }, ic('check_circle', 'sm'), `Done ${plural(v.count, 'push-up')}`, h('span', { class: 'mute' }, v.review_reason !== 'ai' ? '' : v.name === state.me ? ' · friends can report it for 24 hours' : v.confidence === 'high' ? '' : ' · the app was not sure, worth a look')));
   else if (v.reviewer) out.push(h('div', { class: 'chip' }, ic('check_circle', 'sm'), `Done ${plural(v.count, 'push-up')}. Accepted by ${v.reviewer}`));
+  if (v.recount_from != null && v.review_status === 'approved') out.push(h('div', { class: 'chip' }, ic('edit', 'sm'), `${v.recounter || 'A friend'} counted ${v.count} instead of ${v.recount_from}`));
   return out.length ? h('div', {}, out) : null;
 }
 
@@ -700,6 +701,21 @@ function reportBox(v) {
   if (v.name === state.me || v.review_reason !== 'ai' || v.deleted) return null;
   if (v.myReport) return h('div', { class: 'chip' }, ic(v.myReport.upheld ? 'gavel' : 'info', 'sm'), `You reported this. ${v.myReport.why}`);
   const box = h('div', { style: 'margin-top:10px' });
+  const fix = () => {
+    const num = h('input', { type: 'number', min: Math.max(1, Math.ceil(v.count / 2)), max: v.count - 1, value: v.count - 1, inputmode: 'numeric', style: 'width:90px;margin:0 8px 0 0' });
+    const watched = h('input', { type: 'checkbox', style: 'width:auto;margin:0 8px 0 0' });
+    const go = h('button', { onclick: async () => {
+      go.disabled = true;
+      try { const r = await post(`/api/videos/${v.id}/recount`, { watched: watched.checked, count: Number(num.value) }); toast(`Count changed to ${r.count}.`, 'check'); await refresh(); }
+      catch (e) { toast(e.message, 'error'); go.disabled = false; }
+    } }, 'Save count');
+    box.replaceChildren(h('label', {}, `How many push-ups did you count? The app counted ${v.count}.`),
+      h('div', { class: 'row', style: 'margin:8px 0;align-items:center' }, num, 'push-ups'),
+      h('label', { class: 'row', style: 'margin:0 0 10px;align-items:center' }, watched, 'I watched the whole video'),
+      h('div', { class: 'mute', style: 'margin-bottom:10px' }, 'You can only lower the count. Your friend sees that you changed it.'),
+      h('div', { class: 'row' }, go, h('button', { class: 'ghost', onclick: () => box.replaceChildren(h('div', { class: 'row' }, fixBtn, btn)) }, 'Cancel')));
+  };
+  const fixBtn = v.recount_from == null && v.count > 1 ? h('button', { class: 'plain', onclick: fix }, ic('edit', 'sm'), 'Fix the count') : null;
   const open = () => {
     const pick = h('select', { class: 'sel' }, ...Object.entries(state.reviewReasons).filter(([k]) => k !== 'expired' && (k !== 'dare' || (v.dares || []).length) && (k !== 'quest' || v.quest)).map(([k, t]) => h('option', { value: k }, t)));
     const note = h('textarea', { rows: 3, maxlength: 280, placeholder: 'What exactly did you see, and where in the video? A real reason is required.', style: 'margin:8px 0;width:100%' });
@@ -715,10 +731,10 @@ function reportBox(v) {
     box.replaceChildren(h('label', {}, 'Why does it not count?'), pick, note,
       h('label', { class: 'row', style: 'margin:0 0 10px;align-items:center' }, watched, 'I watched the whole video'),
       h('div', { class: 'mute', style: 'margin-bottom:10px' }, 'The app checks your reason. If it holds up, the video is rejected. If not, it stays. Reports without a real reason are turned down.'),
-      h('div', { class: 'row' }, go, h('button', { class: 'ghost', onclick: () => box.replaceChildren(btn) }, 'Cancel')));
+      h('div', { class: 'row' }, go, h('button', { class: 'ghost', onclick: () => box.replaceChildren(h('div', { class: 'row' }, ...[fixBtn, btn].filter(Boolean))) }, 'Cancel')));
   };
   const btn = h('button', { class: 'plain', onclick: open }, ic('flag', 'sm'), 'Report this video');
-  box.replaceChildren(btn);
+  box.replaceChildren(h('div', { class: 'row' }, ...[fixBtn, btn].filter(Boolean)));
   return box;
 }
 

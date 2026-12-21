@@ -85,6 +85,22 @@ const few = (await up(alice, 0, 8, 'high', 12)).b.id;
 r = await report(bob2, few, { reason: 'count', note: 'I counted only 5 good ones' });
 ok(r.b.upheld === true, '"I counted 5" against 8 holds up');
 
+// a friend counted 10 where the app said 12: they can set the right number
+const rc = (await up(alice, 0, 12, 'high', 14)).b.id;
+const recount = (u, id, extra) => call(u, 'POST', `/api/videos/${id}/recount`, { watched: true, ...extra });
+const todayOf = async (u) => me(await state(u)).todayCount;
+const before = await todayOf(alice);
+ok((await recount(alice, rc, { count: 10 })).s === 404, 'you cannot change your own count by recount');
+ok((await call(bob2, 'POST', `/api/videos/${rc}/recount`, { count: 10 })).s === 400, 'watching is required to change a count');
+ok((await recount(bob2, rc, { count: 12 })).s === 400 && (await recount(bob2, rc, { count: 15 })).s === 400, 'a count can only be lowered');
+ok((await recount(bob2, rc, { count: 3 })).s === 400, 'far below the app count: report it instead');
+r = await recount(bob2, rc, { count: 10 });
+ok(r.s === 200 && r.b.count === 10, 'a friend sets the count to 10');
+ok(before - (await todayOf(alice)) === 2, 'the day total follows the new count');
+const rcv = (await state(alice)).feed.find((v) => v.id === rc);
+ok(rcv.count === 10 && rcv.recount_from === 12 && rcv.recounter === 'Cy', 'the card shows who changed it, from what');
+ok((await recount(bob2, rc, { count: 9 })).s === 400, 'one say per friend');
+
 // the window closes: the file goes and reports stop
 await sleep(4500);
 st = await state(alice);
