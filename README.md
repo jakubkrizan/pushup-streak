@@ -121,6 +121,10 @@ Weeks run Monday to Sunday. The member of a group (2 or more people) with the mo
 
 Videos over 8 MB (and iPhone .mov files) are re-encoded in the browser before sending: WebCodecs hardware encoding through Mediabunny (loaded from a CDN), 540 px short side, about 1.2 Mbit/s, no audio. A 42 s clip of 12.5 MB becomes 6 MB in 5 s. Browsers without WebCodecs fall back to the old real-time method.
 
+## iPhone and slow phones
+
+The phone is kept awake (Wake Lock) while it checks and uploads, since iOS stops the work when the screen locks. The shrinking starts as soon as the count is shown, so it is mostly done when Post is pressed; every wait has a time limit and a fallback, so a stuck step cannot hang the upload. Pose detection uses the CPU path on iOS. Feet-up clips are checked twice (the network is not perfectly repeatable) and the higher count is kept when the two agree within 2.
+
 ## How it counts
 
 1. In the browser, MediaPipe Pose finds 33 body points per frame in 3D.

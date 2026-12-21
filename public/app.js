@@ -1,5 +1,5 @@
 import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
-import { loadModel, loadVideo, analyzeVideo, DrawingUtils, PoseLandmarker } from './analyze.js';
+import { loadModel, loadVideo, analyzeVideo, keepAwake, DrawingUtils, PoseLandmarker } from './analyze.js';
 
 const app = document.getElementById('app');
 
@@ -864,6 +864,7 @@ async function start(file) {
   if (!file.type.startsWith('video/')) return toast('Please choose a video file.', 'error');
   if (file.size > 600 * 1024 * 1024) return toast('Video is over 600 MB. Please trim it first.', 'error');
   analysis = null;
+  const letGo = await keepAwake();
   const url = URL.createObjectURL(file);
   const status = h('div', { class: 'mute', style: 'margin-top:12px' }, 'Loading the pose network (first time takes a few seconds)...');
   const fill = h('div'); const bar = h('div', { class: 'bar' }, fill);
@@ -886,6 +887,7 @@ async function start(file) {
         if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#22d3ee', lineWidth: Math.max(2, image.width / 200) }); draw.drawLandmarks(frame.i, { color: '#fff', radius: Math.max(2, image.width / 330) }); }
         if (n !== undefined) live.textContent = n;
     };
+    let again2 = false;
     let out = await analyzeVideo(video, { onProgress });
     // Just short of what today needs (or of the quest)? Look again, slower and closer, before saying so.
     const me = state.crew.find((c) => c.name === state.me);
@@ -894,12 +896,20 @@ async function start(file) {
       status.textContent = 'Close to the target, checking it again more closely...';
       const again = await analyzeVideo(video, { fps: 20, onProgress });
       if (again.result.count > out.result.count && again.result.confidence !== 'low') out = again;
+      again2 = true;
+    }
+    // The shoulder-height method (feet up, hidden elbows) is the touchy one: the network's guesses differ a little from run to run, so one rep can slip.
+    // Look a second time, closer, and keep the higher count if the two agree within 2 (a miss is more likely than an extra rep).
+    if (out.result.method === 'shoulder-height' && out.result.count >= 3 && out.duration <= 90 && !again2) {
+      status.textContent = 'Double-checking the count...';
+      const second = await analyzeVideo(video, { fps: 15, onProgress });
+      if (second.result.confidence !== 'low' && Math.abs(second.result.count - out.result.count) <= 2 && second.result.count > out.result.count) out = second;
     }
     analysis = { file, ...out };
     showResult(work, url, out, file);
   } catch (e) {
     work.replaceChildren(h('div', { class: 'err', style: 'margin-top:12px' }, e.message || 'Could not analyse this video.'));
-  }
+  } finally { letGo(); }
 }
 
 const CONF_TEXT = {
@@ -952,8 +962,14 @@ function showResult(work, url, { result, duration }, file) {
   requestAnimationFrame(() => drawGraph(graph, r));
   postBtn.disabled = r.count === 0;
   if (r.count > 0) setCount(count);
+  // Start shrinking at once (a video over 8 MB, or an iPhone .mov): by the time you press Post it is mostly done.
+  let prep = null, prepP = 0;
+  if (r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || /quicktime/i.test(file.type || '') || /\.(mov|hevc)$/i.test(file.name || ''))) {
+    prep = Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => (prepP = p) }), new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(60, duration * 2) * 1000))]).catch((e) => { console.warn('fast shrink failed, using the slow way', e); return null; });
+  }
   postBtn.onclick = async () => {
     postBtn.disabled = true; postBtn.textContent = 'Uploading...';
+    const letGo = await keepAwake();
     try {
       const maxBytes = (state.maxMB || 300) * 1048576; // one request
       const partBytes = (state.partMB || 0) * 1048576; // the server takes bigger videos in parts of this size
@@ -963,14 +979,12 @@ function showResult(work, url, { result, duration }, file) {
       // try to convert them to a small MP4 here. Converting is fragile on iPhones (it needs the screen on and the
       // tab open), so if it fails, send the original as long as the server can take it.
       const isMov = /quicktime/i.test(file.type || '') || /\.(mov|hevc)$/i.test(file.name || '');
-      // Fast path first (hardware encoding, many times faster than real time). Anything over 8 MB is worth it: it uploads sooner too.
-      if ((file.size > 8 * 1048576 || isMov) && canShrinkFast()) {
-        try {
-          postBtn.textContent = 'Making it smaller... 0%';
-          const small = await Promise.race([shrinkFast(file, { maxBytes, onProgress: (p) => (postBtn.textContent = `Making it smaller... ${Math.round(p * 100)}%`) }),
-            new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(40, duration * 1.5) * 1000))]);
-          if (small.size > 20000 && small.size < file.size) payload = small;
-        } catch (e) { console.warn('fast shrink failed, using the slow way', e); }
+      // The shrinking started the moment the count was shown, while you were reading it. Wait for what is left.
+      if (prep) {
+        postBtn.textContent = `Making it smaller... ${Math.round(prepP * 100)}%`;
+        const tick = setInterval(() => (postBtn.textContent = `Making it smaller... ${Math.round(prepP * 100)}%`), 250);
+        const small = await prep; clearInterval(tick);
+        if (small && small.size > 20000 && small.size < file.size) payload = small;
       }
       if (payload === file && (file.size > maxBytes || isMov) && canShrink()) {
         try {
@@ -1016,6 +1030,7 @@ function showResult(work, url, { result, duration }, file) {
       else toast(st.doneToday ? `Posted. Day ${st.streak} done.` : `Posted. ${st.todayTarget - st.todayCount} more today to keep the streak.`, 'check_circle');
       activeQuest = null; renderUploader(); refresh();
     } catch (e) { toast(e.message, 'error'); postBtn.disabled = false; postBtn.replaceChildren(ic('send', 'sm'), 'Post to friends'); }
+    finally { letGo(); }
   };
 }
 

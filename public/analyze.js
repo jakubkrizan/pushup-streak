@@ -60,17 +60,30 @@ export function loadModel(onStage) {
   return landmarkerPromise;
 }
 
+// Safari sometimes never fires 'seeked' (same position, or a heavy HEVC video), so never wait for it for good.
 const seek = (video, t) => new Promise((resolve) => {
-  const done = () => { video.removeEventListener('seeked', done); resolve(); };
+  let to;
+  const done = () => { clearTimeout(to); video.removeEventListener('seeked', done); resolve(); };
   video.addEventListener('seeked', done);
+  to = setTimeout(done, 4000);
   video.currentTime = t;
 });
+
+// Keep the screen on while the phone works (iPhones stop the work when the screen locks). Returns a function that lets go.
+export async function keepAwake() {
+  try {
+    const lock = await navigator.wakeLock?.request('screen');
+    return () => { try { lock?.release(); } catch { /* already released */ } };
+  } catch { return () => {}; }
+}
 
 export function loadVideo(src) {
   return new Promise((resolve, reject) => {
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
     v.onloadeddata = () => resolve(v);
+    v.oncanplay = () => resolve(v); // Safari may skip loadeddata until it has enough to play
+    setTimeout(() => reject(new Error('This video took too long to open. Try a shorter clip or an MP4.')), 30000);
     v.onerror = () => reject(new Error('This video format cannot be opened in your browser. Try an MP4 (H.264).'));
     v.src = src;
   });
@@ -87,7 +100,8 @@ export async function analyzeVideo(video, opts = {}) {
   const frames = [];
   // Each frame is copied to a small canvas (the network shrinks it anyway), so the video can already be
   // seeking to the next frame while the network works on this one.
-  const sc = Math.min(1, 1280 / Math.max(video.videoWidth || 1280, video.videoHeight || 1280));
+  const cap = isIOS() ? 960 : 1280; // the phone's CPU path is slower, so a smaller picture there
+  const sc = Math.min(1, cap / Math.max(video.videoWidth || cap, video.videoHeight || cap));
   const cv = document.createElement('canvas');
   cv.width = Math.max(2, Math.round((video.videoWidth || 640) * sc)); cv.height = Math.max(2, Math.round((video.videoHeight || 640) * sc));
   const cx = cv.getContext('2d', { willReadFrequently: false });
@@ -97,11 +111,12 @@ export async function analyzeVideo(video, opts = {}) {
     const t = k / fps;
     await pending;
     cx.drawImage(video, 0, 0, cv.width, cv.height);
-    if (k + 1 < total) pending = seek(video, (k + 1) / fps);
+    if (k + 1 < total && opts.direct === false) pending = seek(video, (k + 1) / fps);
     // MediaPipe needs strictly increasing timestamps for the lifetime of the shared model,
     // so keep counting up across videos instead of restarting at 0.
     lastTs = Math.max(lastTs + 1, lastTs + Math.round(1000 / fps));
-    const r = lm.detectForVideo(cv, lastTs);
+    const r = lm.detectForVideo(opts.direct === false ? cv : video, lastTs);
+    if (opts.direct !== false && k + 1 < total) pending = seek(video, (k + 1) / fps);
     const has = r.landmarks && r.landmarks.length > 0;
     frames.push({
       t,
