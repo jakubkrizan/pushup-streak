@@ -172,7 +172,7 @@ async function makeFriends(db, x, y) {
 const friendIds = async (db, id) => (await all(db, 'SELECT CASE WHEN a=?1 THEN b ELSE a END AS f FROM friends WHERE a=?1 OR b=?1', id)).map((r) => r.f);
 // groups
 const crewSize = async (db, id) => (await first(db, 'SELECT COUNT(*) c FROM crew_members WHERE crew_id=?', id)).c;
-const myCrews = async (db, userId) => all(db, 'SELECT c.id, c.name FROM crews c JOIN crew_members m ON m.crew_id=c.id WHERE m.user_id=? ORDER BY c.id', userId);
+const myCrews = async (db, userId) => all(db, 'SELECT c.id, c.name, c.owner_id, o.name AS owner FROM crews c JOIN crew_members m ON m.crew_id=c.id JOIN users o ON o.id=c.owner_id WHERE m.user_id=? ORDER BY c.id', userId);
 // joining a group makes you friends with every member (the friend list is what decides who sees what). Returns an error text or null.
 async function joinCrew(db, crewId, userId) {
   if (!crewId) return null;
@@ -320,6 +320,21 @@ async function crewStatus(db, viewerId, today) {
   return out.sort((a, b) => b.streak - a.streak || b.totalPushups - a.totalPushups);
 }
 
+// the video list with everything a card needs: quest, carried dares, my own report
+async function buildFeed(db, viewerId, ids, limit) {
+  const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted, v.quest,
+      v.review_status, v.review_reason, v.review_note, v.reviewed_at, r.name AS reviewer
+    FROM videos v JOIN users u ON u.id=v.user_id LEFT JOIN users r ON r.id=v.reviewer_id
+    WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT ${limit}`, ...ids);
+  const fids = feed.map((v) => v.id);
+  const carried = fids.length ? await all(db, `SELECT d.video_id, d.challenge, d.status, u.name AS from_name FROM dares d JOIN users u ON u.id=d.from_id WHERE d.kind='challenge' AND d.video_id IN (${fids.map(() => '?').join(',')})`, ...fids) : [];
+  const mine = fids.length ? await all(db, `SELECT video_id, upheld, why FROM reports WHERE user_id=? AND video_id IN (${fids.map(() => '?').join(',')})`, viewerId, ...fids) : [];
+  for (const v of feed) { const r = mine.find((x) => x.video_id === v.id); v.myReport = r ? { upheld: !!r.upheld, why: r.why } : null; }
+  for (const v of feed) { const q = v.quest && questsFor(v.day).find((x) => x.id === v.quest); v.quest = q ? { name: q.name, text: q.text, reps: q.reps, gems: q.gems } : null; }
+  for (const v of feed) v.dares = carried.filter((d) => d.video_id === v.id).map((d) => ({ from: d.from_name, text: CHALLENGES.find((c) => c.id === d.challenge)?.text || d.challenge, status: d.status }));
+  return feed;
+}
+
 // ---------- the Worker ----------
 export default {
   async fetch(req, env) {
@@ -425,12 +440,32 @@ export default {
         await grantAchievements(db, env, user.id, (await streakFor(db, user.id, new Date().toISOString().slice(0, 10))).best);
         return json({ ok: true, id: r.meta.last_row_id, name });
       }
+      // the owner of a group adds one of their friends, or hands the group to another member
+      const own = /^\/api\/crews\/(\d+)\/(add|transfer)$/.exec(p);
+      if (m === 'POST' && own) {
+        const id = Number(own[1]);
+        const crew = await first(db, 'SELECT id, owner_id FROM crews WHERE id=?', id);
+        if (!crew || !(await first(db, 'SELECT 1 FROM crew_members WHERE crew_id=? AND user_id=?', id, user.id))) return fail(404, 'You are not in that group.');
+        if (crew.owner_id !== user.id) return fail(403, 'Only the owner of the group can do that.');
+        const target = await first(db, 'SELECT id, name FROM users WHERE name=?', String((await bodyJson(req)).name || '').trim());
+        if (!target || target.id === user.id) return fail(404, 'Pick someone else.');
+        if (own[2] === 'add') {
+          if (!(await friendIds(db, user.id)).includes(target.id)) return fail(400, 'You can only add your own friends.');
+          const err = await joinCrew(db, id, target.id);
+          if (err) return fail(400, err);
+          return json({ ok: true });
+        }
+        if (!(await first(db, 'SELECT 1 FROM crew_members WHERE crew_id=? AND user_id=?', id, target.id))) return fail(400, 'They are not in this group yet. Add them first.');
+        await run(db, 'UPDATE crews SET owner_id=? WHERE id=?', target.id, id);
+        return json({ ok: true, owner: target.name });
+      }
       const leave = /^\/api\/crews\/(\d+)\/leave$/.exec(p);
       if (m === 'POST' && leave) {
         const id = Number(leave[1]);
         const gone = await run(db, 'DELETE FROM crew_members WHERE crew_id=? AND user_id=?', id, user.id);
         if (!gone.meta.changes) return fail(404, 'You are not in that group.');
         if (!(await crewSize(db, id))) await run(db, 'DELETE FROM crews WHERE id=?', id); // the last one out closes it; friendships stay
+        else await run(db, 'UPDATE crews SET owner_id=(SELECT user_id FROM crew_members WHERE crew_id=? ORDER BY rowid LIMIT 1) WHERE id=? AND owner_id=?', id, id, user.id); // the owner left: the next member takes over
         return json({ ok: true });
       }
 
@@ -461,6 +496,21 @@ export default {
         return json({ ok: true, name });
       }
 
+      // a friend's profile: their numbers, achievements and videos (friends and yourself only)
+      const prof = /^\/api\/profile\/([^/]+)$/.exec(p);
+      if (m === 'GET' && prof) {
+        const today = url.searchParams.get('today');
+        if (!DAY_RE.test(today || '')) return fail(400, 'bad day');
+        const name = decodeURIComponent(prof[1]);
+        const row = (await crewStatus(db, user.id, today)).find((c) => c.name === name);
+        if (!row) return fail(404, 'not found');
+        const target = await first(db, 'SELECT id, created FROM users WHERE name=?', name);
+        const claimedIds = new Set((await all(db, 'SELECT d FROM claimed WHERE user_id=?', target.id)).map((r) => r.d));
+        const feed = await buildFeed(db, user.id, [target.id], 12);
+        const groups = (await all(db, 'SELECT c.name FROM crews c JOIN crew_members m ON m.crew_id=c.id WHERE m.user_id=? AND c.id IN (SELECT crew_id FROM crew_members WHERE user_id=?)', target.id, user.id)).map((r) => r.name);
+        return json({ ...row, joined: target.created, groups, achievements: ACHIEVEMENTS.filter((a) => claimedIds.has(a.id)).map((a) => ({ id: a.id, name: a.name, icon: a.icon })), achTotal: ACHIEVEMENTS.length, feed });
+      }
+
       if (m === 'GET' && p === '/api/state') {
         const today = url.searchParams.get('today');
         if (!DAY_RE.test(today || '')) return fail(400, 'bad day');
@@ -470,20 +520,11 @@ export default {
         const st = await streakFor(db, user.id, today);
         const unlocked = await grantAchievements(db, env, user.id, st.best);
         const claimed = (await all(db, 'SELECT d FROM claimed WHERE user_id=?', user.id)).map((r) => r.d);
-        const feed = await all(db, `SELECT v.id, u.name, v.day, v.count, v.method, v.confidence, v.duration, v.created, v.delete_at, v.deleted, v.quest,
-            v.review_status, v.review_reason, v.review_note, v.reviewed_at, r.name AS reviewer
-          FROM videos v JOIN users u ON u.id=v.user_id LEFT JOIN users r ON r.id=v.reviewer_id
-          WHERE v.user_id IN (${ids.map(() => '?').join(',')}) ORDER BY v.created DESC LIMIT 60`, ...ids);
-        const fids = feed.map((v) => v.id);
-        const carried = fids.length ? await all(db, `SELECT d.video_id, d.challenge, d.status, u.name AS from_name FROM dares d JOIN users u ON u.id=d.from_id WHERE d.kind='challenge' AND d.video_id IN (${fids.map(() => '?').join(',')})`, ...fids) : [];
-        const mine = fids.length ? await all(db, `SELECT video_id, upheld, why FROM reports WHERE user_id=? AND video_id IN (${fids.map(() => '?').join(',')})`, user.id, ...fids) : [];
-        for (const v of feed) { const r = mine.find((x) => x.video_id === v.id); v.myReport = r ? { upheld: !!r.upheld, why: r.why } : null; }
-        for (const v of feed) { const q = v.quest && questsFor(v.day).find((x) => x.id === v.quest); v.quest = q ? { name: q.name, text: q.text, reps: q.reps, gems: q.gems } : null; }
-        for (const v of feed) v.dares = carried.filter((d) => d.video_id === v.id).map((d) => ({ from: d.from_name, text: CHALLENGES.find((c) => c.id === d.challenge)?.text || d.challenge, status: d.status }));
+        const feed = await buildFeed(db, user.id, ids, 60);
         const dareRow = (d) => ({ id: d.id, kind: d.kind, extra: d.extra, text: d.kind === 'extra' ? `${d.extra} more push-ups` : CHALLENGES.find((c) => c.id === d.challenge)?.text, cost: d.cost, status: d.status, reward: dareReward(d.cost), other: d.other });
         const incoming = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.from_id WHERE d.to_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
         const sent = (await all(db, 'SELECT d.*, u.name AS other FROM dares d JOIN users u ON u.id=d.to_id WHERE d.from_id=? AND d.day=? ORDER BY d.id', user.id, today)).map(dareRow);
-        const crews = await Promise.all((await myCrews(db, user.id)).map(async (c) => ({ ...c, members: (await all(db, 'SELECT u.name FROM crew_members m JOIN users u ON u.id=m.user_id WHERE m.crew_id=? ORDER BY u.name', c.id)).map((r) => r.name) })));
+        const crews = await Promise.all((await myCrews(db, user.id)).map(async (c) => ({ id: c.id, name: c.name, owner: c.owner, mine: c.owner_id === user.id, members: (await all(db, 'SELECT u.name FROM crew_members m JOIN users u ON u.id=m.user_id WHERE m.crew_id=? ORDER BY u.name', c.id)).map((r) => r.name) })));
         const doneToday = (await all(db, 'SELECT quest, COUNT(*) n FROM quest_done WHERE user_id=? AND day=? GROUP BY quest', user.id, today));
         const paidToday = doneToday.reduce((t, r) => t + r.n, 0);
         const quests = { today: questsFor(today).map((q) => ({ ...q, done: doneToday.find((r) => r.quest === q.id)?.n || 0 })), paidToday, cap: QUEST_CAP_PER_DAY, needsFriend: !(await friendIds(db, user.id)).length };
@@ -509,6 +550,7 @@ export default {
           quest = questsFor(day).find((q) => q.id === questId);
           if (!quest) return fail(400, 'That quest is not on today\'s list.');
           if (count < quest.reps) return fail(400, `This quest needs at least ${quest.reps} push-ups in the video.`);
+          if (confidence !== 'high') return fail(400, 'The app was not completely sure about this count, so it cannot count for a quest. Film it again from the side, whole body in view.');
           if (env.REQUIRE_REVIEW !== '0' && !(await friendIds(db, user.id)).length) return fail(400, 'A friend has to check a quest video. Invite a friend first.');
         }
         await enforceStorage(env);

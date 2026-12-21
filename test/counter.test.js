@@ -2,6 +2,7 @@
 // A 3D skeleton does N push-ups; we "film" it from different yaw/pitch angles and feed the
 // counter noisy landmarks shaped like MediaPipe output (noisy depth, hidden far-side arm,
 // dropped frames). Real videos still need testing: use /bench.html in the app.
+import { readFileSync } from 'node:fs';
 import { countPushups } from '../public/counter.js';
 
 // ---------- tiny seeded RNG ----------
@@ -38,7 +39,7 @@ function elbowAngleAt(t, o) {
   return o.top - (o.top - o.bottom) * Math.min(1, k * 1.15);
 }
 
-function pose3D(theta, side0) {
+function pose3D(theta, kneel) {
   // returns named joints in body frame
   const th = (theta * Math.PI) / 180;
   const d = Math.sqrt(A * A + B * B - 2 * A * B * Math.cos(th)); // shoulder-wrist
@@ -46,21 +47,22 @@ function pose3D(theta, side0) {
   const out = {};
   const Wx = 0;
   const Sx = d * Math.sin(phi), Sy = d * Math.cos(phi);
-  const L = BODY, ax = Sx - Math.sqrt(Math.max(0, L * L - Sy * Sy)); // ankle on the floor
+  const L = kneel ? 1.0 : BODY, ax = Sx - Math.sqrt(Math.max(0, L * L - Sy * Sy)); // ankle (or, kneeling, the knee) on the floor
   const dirx = (ax - Sx) / L, diry = (0 - Sy) / L;
   for (const side of [-1, 1]) {
     const S = { x: Sx, y: Sy, z: side * SH_W };
     const W = { x: Wx, y: 0, z: side * (SH_W + 0.03) };
     const E = elbowPos(S, W, side);
     const H = { x: Sx + dirx * TORSO, y: Sy + diry * TORSO, z: side * HIP_W };
-    const Ank = { x: ax, y: 0, z: side * 0.1 };
+    const Ank = kneel ? { x: ax - 0.3, y: 0.3, z: side * 0.1 } : { x: ax, y: 0, z: side * 0.1 }; // knee push-up: shins up in the air
+    const Kn = kneel ? { x: ax, y: 0, z: side * 0.1 } : { x: (H.x + Ank.x) / 2, y: (H.y + Ank.y) / 2, z: side * 0.1 };
     const key = side < 0 ? 'L' : 'R';
-    out['S' + key] = S; out['E' + key] = E; out['W' + key] = W; out['H' + key] = H; out['A' + key] = Ank;
+    out['S' + key] = S; out['E' + key] = E; out['W' + key] = W; out['H' + key] = H; out['A' + key] = Ank; out['K' + key] = Kn;
   }
   return out;
 }
 
-const IDX = { SL: 11, SR: 12, EL: 13, ER: 14, WL: 15, WR: 16, HL: 23, HR: 24, AL: 27, AR: 28 };
+const IDX = { SL: 11, SR: 12, EL: 13, ER: 14, WL: 15, WR: 16, HL: 23, HR: 24, KL: 25, KR: 26, AL: 27, AR: 28 };
 
 function film(o, seed) {
   const r = rng(seed);
@@ -77,7 +79,7 @@ function film(o, seed) {
   for (let t = 0; t < dur; t += 1 / o.fps) {
     if (r() < o.dropRate) { frames.push({ t, w: null, i: null }); continue; }
     const theta = elbowAngleAt(t, o);
-    const joints = pose3D(theta);
+    const joints = pose3D(theta, o.kneel);
     const cam = {};
     for (const k in joints) cam[k] = rot(joints[k]);
     const hip = { x: (cam.HL.x + cam.HR.x) / 2, y: (cam.HL.y + cam.HR.y) / 2, z: (cam.HL.z + cam.HR.z) / 2 };
@@ -128,6 +130,26 @@ for (const yaw of [0, 60, 90, 150]) {
   negN++; if (res.count === 0) negOk++; else fails.push(`plank-hold yaw ${yaw}: counted ${res.count}`);
 }
 
+// knee push-ups must not count (hands and knees, not hands and feet)
+let kneeOk = 0, kneeN = 0;
+for (const yaw of [0, 40, 90, 140, 180]) {
+  const o = { yaw, pitch: 5, reps: 10, fps: 15, period: 2.2, lead: 1, top: 168, bottom: 80, dropRate: 0.03, kneel: true };
+  const res = countPushups(film(o, seed++));
+  kneeN++; if (res.count === 0) kneeOk++; else fails.push(`knee push-ups yaw ${yaw}: counted ${res.count}`);
+}
+
+// standing and waving the arms must not count
+let standOk = 0, standN = 0;
+for (const yaw of [0, 90]) {
+  const frames = film({ yaw, pitch: 0, reps: 10, fps: 15, period: 2, lead: 1, top: 168, bottom: 80, dropRate: 0 }, seed++).map((f) => {
+    if (!f.w) return f;
+    const stand = (arr) => arr.map((p, k) => ({ ...p, x: p.x * 0.05, y: [11, 12, 13, 14, 15, 16].includes(k) ? p.y * 0.4 + 0.5 : [23, 24].includes(k) ? 0 : -p.y * 0.2 - (k >= 25 ? 0.9 : 0), z: p.z }));
+    return { ...f, w: stand(f.w) };
+  });
+  const res = countPushups(frames);
+  standN++; if (res.count === 0) standOk++; else fails.push(`standing yaw ${yaw}: counted ${res.count}`);
+}
+
 // fallback: elbows unusable (arms hidden), only shoulder height is available
 let fbOk = 0, fbN = 0;
 for (const yaw of [0, 40, 140, 180]) {
@@ -141,6 +163,13 @@ for (const yaw of [0, 40, 140, 180]) {
   fbN++; if (Math.abs(res.count - 10) <= 1 && res.method === 'shoulder-height') fbOk++; else fails.push(`fallback yaw ${yaw}: got ${res.count} via ${res.method}`);
 }
 
+// a real video: camera on the floor in front of the person, 10 push-ups, legs mostly out of frame
+const fx = JSON.parse(readFileSync(new URL('./fixtures/front-view-10.json', import.meta.url), 'utf8'));
+const ex = (a) => (a ? Array.from({ length: 33 }, (_, k) => { const e = a.find((q) => q[0] === k); return e ? { x: e[1], y: e[2], z: e[3], visibility: e[4] } : { x: 0, y: 0, z: 0, visibility: 0 }; }) : null);
+const front = countPushups(fx.frames.map((f) => ({ t: f.t, i: ex(f.i), w: ex(f.w) })));
+const frontOk = front.count === 10;
+if (!frontOk) fails.push(`real front-view video: got ${front.count} (${front.method}, ${front.confidence}), true count is 10`);
+
 console.log('\nPush-up counter: synthetic multi-angle test');
 console.log('-------------------------------------------');
 for (const y of yaws) console.log(`camera yaw ${String(y).padStart(3)}deg   exact ${byYaw[y].ok}/${byYaw[y].n}`);
@@ -148,5 +177,8 @@ console.log(`\nexact count:      ${exact}/${total} (${((100 * exact) / total).to
 console.log(`within +-1:       ${within1}/${total} (${((100 * within1) / total).toFixed(1)}%)`);
 console.log(`plank-hold -> 0:  ${negOk}/${negN}`);
 console.log(`height fallback:  ${fbOk}/${fbN}`);
+console.log(`real front video: ${front.count} of 10 (${front.method}, ${front.confidence})`);
+console.log(`knees -> 0:       ${kneeOk}/${kneeN}`);
+console.log(`standing -> 0:    ${standOk}/${standN}`);
 if (fails.length) console.log('\nfailures:\n  ' + fails.slice(0, 25).join('\n  '));
-process.exit(exact / total >= 0.95 && negOk === negN && fbOk === fbN ? 0 : 1);
+process.exit(exact / total >= 0.95 && negOk === negN && fbOk === fbN && kneeOk === kneeN && standOk === standN && frontOk ? 0 : 1);

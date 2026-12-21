@@ -54,6 +54,18 @@ Make as many groups as you like (up to 8 each, 20 people per group): gym mates, 
 - The check is rule-based, not a language model: it cannot see the video itself. It is a free, built-in judge you can swap for a stronger one later.
 - Alone, nobody can report, so the video counts and is not stored in the cloud.
 
+## Leaderboard and profiles
+
+The Friends page has a leaderboard: most push-ups in total or today, for everyone you are friends with or for the group you picked, with your own rank ("You are #2 of 4"). Tap any name to open that person's profile: streak, best streak, push-ups, achievements and their latest videos, which you can watch and report.
+
+## Group owners
+
+Whoever creates a group owns it. The owner can add one of their own friends to the group (that friend becomes friends with everyone in it) and can hand the group to another member. If the owner leaves, the next member takes over.
+
+## iPhone and Android
+
+Videos from an iPhone (.mov, often HEVC) are converted in the browser to a normal H.264 MP4 before they are posted, so friends on Android and PCs can watch them. If the browser cannot convert (an old iOS), the original is posted with a warning.
+
 ## Navigation and weak connections
 
 A side menu (a bottom bar on phones) splits the app into Home, Quests, Friends, Shop, Achievements and Feed. The shop follows the group you pick, so dares only go to people in that group. If requests come back slowly, an upload crawls or the phone goes offline, a banner says the lag is the person's own Wi-Fi or signal, not the app.

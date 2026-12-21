@@ -248,3 +248,20 @@ nav.side { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: 
 .netbar .ms { color: var(--bg); }
 .netbar span:nth-child(2) { flex: 1; }
 .netbar button { color: var(--bg); background: transparent; }
+
+/* ---------- leaderboard and profile ---------- */
+a.who { color: inherit; text-decoration: none; border-bottom: 1px dotted var(--mute); cursor: pointer; }
+a.who:hover { border-bottom-color: var(--cyan); }
+.seg { display: inline-grid; grid-auto-flow: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { background: transparent; color: var(--mute); border-radius: 0; padding: 6px 14px; font-size: 14px; }
+.seg button.on { background: var(--text); color: var(--bg); }
+.board > div { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 8px; }
+.board .rk { color: var(--mute); font-weight: 600; }
+.board .me { box-shadow: inset 3px 0 0 var(--cyan); padding-left: 10px; }
+.vault.profile { max-width: 520px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; }
+.stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.big2 { font-size: 24px; font-weight: 600; line-height: 1.1; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.profile .post { margin-top: 10px; }
+@media (max-width: 460px) { .stats { grid-template-columns: repeat(2, 1fr); } }

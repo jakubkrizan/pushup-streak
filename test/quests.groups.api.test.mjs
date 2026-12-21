@@ -72,6 +72,7 @@ ok(JSON.stringify((await state(B)).quests.today.map((q) => q.id)) === JSON.strin
 const q = quests[0];
 ok((await up(A, q.reps - 1, q.id)).status === 400, 'a quest video needs enough reps');
 ok((await up(A, q.reps, 'bogus:quest')).status === 400, 'a made-up quest is refused');
+ok((await call(A, 'POST', `/api/videos?day=${today}&count=${q.reps}&duration=3&method=elbow&confidence=medium&quest=${encodeURIComponent(q.id)}`, null, true)).status === 400, 'an unsure count cannot finish a quest');
 
 const gemsBefore = (await state(A)).wallet.gems;
 let r = await up(A, q.reps, q.id);

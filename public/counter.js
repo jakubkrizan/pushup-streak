@@ -10,7 +10,7 @@
 // change when the camera moves around the person. When the arms are hidden the
 // fallback is the vertical drop of the shoulders, normalised by torso length.
 
-export const LM = { LS: 11, RS: 12, LE: 13, RE: 14, LW: 15, RW: 16, LH: 23, RH: 24 };
+export const LM = { LS: 11, RS: 12, LE: 13, RE: 14, LW: 15, RW: 16, LH: 23, RH: 24, LK: 25, RK: 26, LA: 27, RA: 28 };
 
 const SIDES = [
   [LM.LS, LM.LE, LM.LW],
@@ -27,7 +27,11 @@ const DEFAULTS = {
   minRepGapSec: 0.4,    // two reps can't be closer than this
   minAmpFrac: 0.5,      // drop "reps" smaller than this fraction of the median rep
   minVisibility: 0.4,
-  maxUprightRatio: 0.8, // torso steeper than this (1 = standing straight) is not a push-up position
+  maxUprightRatio: 0.7,  // torso steeper than this (1 = standing straight, 0 = flat) is not a push-up position
+  minBodyLine: 150,     // degrees at the hip (shoulder-hip-ankle): a straight plank, not piked or sagging
+  minKneeAngle: 145,    // degrees at the knee: legs straight. Knees on the floor (knee push-ups) give about 90
+  minPlankShare: 0.25,  // share of the frames that must show the plank position, or nothing is counted
+  minTopAngle: 135,     // a rep has to start with the arms nearly straight
 };
 
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
@@ -58,6 +62,29 @@ function uprightRatio(frame, minVis) {
   return len < 1e-6 ? null : Math.abs(vy) / len;
 }
 
+// Is this frame the push-up position: on hands and feet, body in one straight line, legs straight, knees up?
+// true / false, or null when the legs cannot be seen (then we cannot tell, and it does not count as a push-up).
+function plankPose(frame, o) {
+  const w = frame.w;
+  if (!w) return null;
+  const up = uprightRatio(frame, o.minVisibility);
+  if (up == null) return null;
+  if (up > o.maxUprightRatio) return false; // standing, sitting, kneeling upright
+  let seen = 0, ok = 0;
+  for (const [sh, hp, kn, an, wr] of [[LM.LS, LM.LH, LM.LK, LM.LA, LM.LW], [LM.RS, LM.RH, LM.RK, LM.RA, LM.RW]]) {
+    const v = Math.min(...[sh, hp, kn, an].map((k) => vis(frame.i?.[k] ?? w[k])));
+    if (v < o.minVisibility) continue;
+    seen++;
+    const body = angleAt(w[sh], w[hp], w[an]);
+    const knee = angleAt(w[hp], w[kn], w[an]);
+    if (body == null || knee == null) continue;
+    // hands on the floor: the wrists are not up above the shoulders (image y grows downward)
+    const handsDown = !frame.i || vis(frame.i[wr]) < o.minVisibility || frame.i[wr].y >= frame.i[sh].y - 0.06;
+    if (body >= o.minBodyLine && knee >= o.minKneeAngle && handsDown) ok++;
+  }
+  return seen ? ok > 0 : null;
+}
+
 // Elbow angle for one frame: both arms averaged, weighted by landmark visibility.
 function elbowAngle(frame, minVis) {
   let sum = 0, wsum = 0;
@@ -75,11 +102,11 @@ function elbowAngle(frame, minVis) {
 }
 
 // Shoulder height (higher = body up), in torso lengths. Needs image landmarks.
-function shoulderHeights(frames, minVis, maxUpright) {
+function shoulderHeights(frames, minVis, plank) {
   const raw = frames.map((f) => {
     const p = f.i;
     if (!p) return null;
-    if (f.w) { const up = uprightRatio(f, minVis); if (up == null || up > maxUpright) return null; }
+    if (f.w && plank(f) !== true) return null;
     const ls = p[LM.LS], rs = p[LM.RS], lh = p[LM.LH], rh = p[LM.RH];
     if (Math.min(vis(ls), vis(rs)) < minVis) return null;
     const sy = (ls.y + rs.y) / 2, sx = (ls.x + rs.x) / 2;
@@ -97,7 +124,7 @@ function shoulderHeights(frames, minVis, maxUpright) {
 }
 
 // Resample to a uniform grid, interpolating short gaps, leaving long gaps as null.
-function toGrid(frames, values, fps, maxGapSec) {
+export function toGrid(frames, values, fps, maxGapSec) {
   if (!frames.length) return [];
   const t0 = frames[0].t, t1 = frames[frames.length - 1].t;
   const n = Math.max(1, Math.floor((t1 - t0) * fps) + 1);
@@ -118,7 +145,7 @@ function toGrid(frames, values, fps, maxGapSec) {
   return out;
 }
 
-function smooth(s, win) {
+export function smooth(s, win) {
   const h = Math.max(1, Math.floor(win / 2));
   return s.map((_, i) => {
     let sum = 0, c = 0;
@@ -133,7 +160,7 @@ const pct = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.r
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 
 // Hysteresis rep detector. A rep = going down to a valley and coming back up.
-function detectReps(s, fps, { minRange, maxBottom, minGapSec, minAmpFrac }) {
+export function detectReps(s, fps, { minRange, maxBottom, minGapSec, minAmpFrac, minTop = null }) {
   const vals = s.filter((v) => v != null).sort((a, b) => a - b);
   if (vals.length < fps) return { reps: [], range: 0, lo: 0, hi: 0 };
   const lo = pct(vals, 0.02), hi = pct(vals, 0.98), range = hi - lo;
@@ -154,14 +181,14 @@ function detectReps(s, fps, { minRange, maxBottom, minGapSec, minAmpFrac }) {
     } else {
       if (v < minV) { minV = v; minI = i; }
       if (v >= upT) {
-        raw.push({ i: minI, valley: minV, amp: peak - minV });
+        raw.push({ i: minI, valley: minV, amp: peak - minV, top: peak });
         state = 'up'; peak = v;
       }
     }
   }
 
   // Clean-up: too shallow, too close together.
-  let reps = raw.filter((r) => maxBottom == null || r.valley <= maxBottom);
+  let reps = raw.filter((r) => (maxBottom == null || r.valley <= maxBottom) && (minTop == null || r.top >= minTop));
   const medAmp = median(reps.map((r) => r.amp));
   reps = reps.filter((r) => r.amp >= minAmpFrac * medAmp);
   const merged = [];
@@ -173,6 +200,20 @@ function detectReps(s, fps, { minRange, maxBottom, minGapSec, minAmpFrac }) {
   return { reps: merged, range, lo, hi, rejected: raw.length - merged.length };
 }
 
+// Camera on the floor in front of the person: the legs are out of frame, so the plank test cannot run.
+// Then the body goes up and down toward the camera and we count how often the head and shoulders do that.
+// Needs a big, regular movement (a fifth of the frame or more); never rated "high".
+function countFrontView(frames, o) {
+  const raw = frames.map((f) => {
+    const i = f.i;
+    if (!i || Math.min(vis(i[LM.LS]), vis(i[LM.RS])) < 0.5) return null;
+    return -(((i[LM.LS].y + i[LM.RS].y) / 2 + i[0].y) / 2); // head and shoulders, image height
+  });
+  const grid = smooth(toGrid(frames, raw, o.gridFps, o.maxGapSec), 5);
+  const res = detectReps(grid, o.gridFps, { minRange: 0.2, maxBottom: null, minGapSec: 0.5, minAmpFrac: o.minAmpFrac });
+  return { res, grid };
+}
+
 export function countPushups(frames, options = {}) {
   const o = { ...DEFAULTS, ...options };
   const empty = { count: 0, reps: [], method: 'none', confidence: 'none', detectedFrames: 0, totalFrames: frames.length, series: [], fps: o.gridFps };
@@ -181,16 +222,28 @@ export function countPushups(frames, options = {}) {
   const detected = frames.filter((f) => f.w || f.i).length;
   const win = Math.max(3, Math.round(o.smoothSec * o.gridFps) | 1);
 
-  // A push-up needs the whole body in view. If we have 3D landmarks but cannot see the hips to
-  // check the torso (talking heads, close-ups), skip the frame instead of guessing.
-  const isUpright = (f) => { if (!f.w) return false; const u = uprightRatio(f, o.minVisibility); return u == null || u > o.maxUprightRatio; };
-  const elbowRaw = frames.map((f) => ((f.w || f.i) && !isUpright(f) ? elbowAngle(f, o.minVisibility) : null));
+  // Only the push-up position counts: hands and feet down, one straight line from shoulders to ankles, legs straight
+  // (knees up), whole body in view. Standing, kneeling, knee push-ups, sitting and getting into position are skipped.
+  const plankOf = frames.map((f) => (f.w ? plankPose(f, o) : null));
+  const plankIdx = new Map(frames.map((f, k) => [f, plankOf[k]]));
+  const isPlank = (f) => plankIdx.get(f);
+  const plankFrames = plankOf.filter((p) => p === true).length;
+  if (detected >= frames.length * 0.3 && plankFrames < o.minPlankShare * detected && frames.some((f) => f.w)) {
+    // legs not in frame (camera in front of the person, or close-up): count the head and shoulders going down and up
+    const legsSeen = frames.filter((f) => f.i && Math.max(vis(f.i[LM.LK]), vis(f.i[LM.RK]), vis(f.i[LM.LA]), vis(f.i[LM.RA])) >= 0.5).length;
+    if (legsSeen < 0.5 * detected) {
+      const { res: fr, grid } = countFrontView(frames, o);
+      if (fr.reps.length >= 2) return { count: fr.reps.length, reps: fr.reps.map((r) => ({ t: frames[0].t + r.i / o.gridFps, depth: 0 })), method: 'front-view', confidence: 'medium', altCount: fr.reps.length, detectedFrames: detected, totalFrames: frames.length, series: grid, fps: o.gridFps, t0: frames[0].t, thresholds: { lo: fr.lo, hi: fr.hi } };
+    }
+    return { ...empty, detectedFrames: detected, method: 'none', confidence: 'no-plank' };
+  }
+  const elbowRaw = frames.map((f) => ((f.w || f.i) && (!f.w || isPlank(f) === true) ? elbowAngle(f, o.minVisibility) : null));
   const elbow = smooth(toGrid(frames, elbowRaw, o.gridFps, o.maxGapSec), win);
   const eRes = detectReps(elbow, o.gridFps, {
-    minRange: o.minElbowRange, maxBottom: o.maxBottomAngle, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac,
+    minRange: o.minElbowRange, maxBottom: o.maxBottomAngle, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac, minTop: o.minTopAngle,
   });
 
-  const heightRaw = shoulderHeights(frames, o.minVisibility, o.maxUprightRatio);
+  const heightRaw = shoulderHeights(frames, o.minVisibility, isPlank);
   const height = smooth(toGrid(frames, heightRaw, o.gridFps, o.maxGapSec), win);
   const hRes = detectReps(height, o.gridFps, {
     minRange: o.minHeightRange, maxBottom: null, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac,

@@ -206,7 +206,7 @@ async function boot() {
 async function refresh(first) {
   state = await api('/api/state?today=' + localDay());
   if (first) renderShell();
-  renderToday(); renderQuests(); renderReview(); renderAch(); renderGroups(); renderCrew(); renderFeed(); renderShop();
+  renderToday(); renderQuests(); renderReview(); renderAch(); renderGroups(); renderCrew(); renderBoard(); renderFeed(); renderShop();
 }
 
 function renderShell() {
@@ -221,7 +221,7 @@ function renderShell() {
         h('section', { 'data-view': 'quests' }, h('div', { id: 'quests' })),
         h('section', { 'data-view': 'friends' },
           h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Friends'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite')),
-          h('div', { id: 'groups' }), h('div', { id: 'invite' }), h('div', { id: 'crew', class: 'list' })),
+          h('div', { id: 'groups' }), h('div', { id: 'invite' }), h('div', { id: 'board' }), h('h3', { style: 'margin:22px 0 4px' }, 'Everyone'), h('div', { id: 'crew', class: 'list' })),
         h('section', { 'data-view': 'shop' }, h('h2', {}, 'Gem shop'), h('div', { id: 'shopgroups' }), h('div', { id: 'shop' })),
         h('section', { 'data-view': 'ach' }, h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }), h('div', { id: 'achmore' })),
         h('section', { 'data-view': 'feed' }, h('h2', {}, 'Feed'), h('div', { id: 'feed' })))));
@@ -377,6 +377,23 @@ function renderGroups() {
     try { const r = await post('/api/crews', { name }); group = r.id; toast(`Group "${r.name}" created. Use Invite to add people to it.`, 'groups'); await refresh(); }
     catch (e) { toast(e.message, 'error'); }
   };
+  const pick = (title, note, names, action) => {
+    const sel = h('select', { class: 'sel' }, ...names.map((n) => h('option', { value: n }, n)));
+    const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && veil.remove() });
+    const go = h('button', { onclick: async () => { go.disabled = true; try { await action(sel.value); veil.remove(); await refresh(); } catch (e) { toast(e.message, 'error'); go.disabled = false; } } }, 'Confirm');
+    veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), h('h3', {}, title), h('p', { class: 'mute' }, note), sel, h('div', { class: 'row', style: 'margin-top:14px' }, go)));
+    document.body.append(veil);
+  };
+  const addFriendToGroup = () => {
+    const free = state.crew.filter((x) => x.name !== state.me && !c.members.includes(x.name)).map((x) => x.name);
+    if (!free.length) return toast('All your friends are already in this group.', 'info');
+    pick(`Add a friend to ${c.name}`, 'They become friends with everyone in the group.', free, async (name) => { await post(`/api/crews/${c.id}/add`, { name }); toast(`${name} is in ${c.name}.`, 'group_add'); });
+  };
+  const handOver = () => {
+    const others = c.members.filter((n) => n !== state.me);
+    if (!others.length) return toast('Nobody else is in this group yet.', 'info');
+    pick(`Hand over ${c.name}`, 'The new owner can add people and hand it on. You stay in the group.', others, async (name) => { await post(`/api/crews/${c.id}/transfer`, { name }); toast(`${name} owns ${c.name} now.`, 'swap_horiz'); });
+  };
   const leave = async () => {
     if (!confirm(`Leave "${c.name}"? You stay friends with everyone in it.`)) return;
     try { await post(`/api/crews/${c.id}/leave`); group = 'all'; await refresh(); } catch (e) { toast(e.message, 'error'); }
@@ -389,7 +406,8 @@ function renderGroups() {
     h('button', { class: group === 'all' ? '' : 'plain', onclick: () => { group = 'all'; refresh(); } }, 'Everyone'),
     ...crews.map((g) => h('button', { class: group === g.id ? '' : 'plain', onclick: () => { group = g.id; refresh(); } }, ic('groups', 'sm'), g.name)),
     h('button', { class: 'ghost', onclick: newGroup }, ic('add', 'sm'), 'New group')),
-    ...[c ? h('div', { class: 'mute', style: 'margin:6px 0 4px' }, `${c.members.join(', ')}. Invite adds people to this group. `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); leave(); } }, 'Leave group')) : null].filter(Boolean));
+    ...[c ? h('div', { class: 'mute', style: 'margin:6px 0 4px' }, `${c.members.join(', ')}. Owner: ${c.owner}${c.mine ? ' (you)' : ''}. `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); leave(); } }, 'Leave group')) : null,
+      c && c.mine ? h('div', { class: 'row', style: 'margin:8px 0 4px;flex-wrap:wrap' }, h('button', { class: 'ghost', onclick: addFriendToGroup }, ic('person_add', 'sm'), 'Add a friend'), h('button', { class: 'ghost', onclick: handOver }, ic('swap_horiz', 'sm'), 'Hand over group')) : null].filter(Boolean));
 }
 
 // you can change your name once every 24 hours
@@ -577,10 +595,50 @@ async function openVault() {
 // ---------- crew + feed ----------
 function renderCrew() {
   document.getElementById('crew').replaceChildren(...state.crew.filter(inGroup).map((c) => h('div', {},
-    h('div', {}, h('div', { class: 'nm' }, c.name + (c.name === state.me ? ' (you)' : ''), c.title ? h('span', { class: 'ttl' }, ' ' + c.title) : null,
+    h('div', {}, h('div', { class: 'nm' }, h('a', { href: '#', class: 'who', onclick: (e) => { e.preventDefault(); openProfile(c.name); } }, c.name), c.name === state.me ? ' (you)' : '', c.title ? h('span', { class: 'ttl' }, ' ' + c.title) : null,
       c.restedToday ? h('span', { class: 'tag-rest' }, 'resting') : c.doneToday ? h('span', { class: 'tag-done' }, 'done') : h('span', { class: 'tag-rest' }, `${c.todayPushups}/${c.todayTarget} today`)),
       h('div', { class: 'sub' }, `best ${c.best} · ${c.totalPushups} push-ups · ${c.ach}/${(state.achievements || []).length} achievements${c.questsToday ? ` · ${plural(c.questsToday, 'quest')} today` : ''}`)),
     h('div', { class: 'num' }, c.streak, h('small', {}, c.streak === 1 ? 'day' : 'days')))));
+}
+
+// ---------- leaderboard: most push-ups, in the group you picked or among all your friends ----------
+let boardMode = 'total';
+function renderBoard() {
+  const box = document.getElementById('board');
+  if (!box) return;
+  const key = boardMode === 'total' ? 'totalPushups' : 'todayPushups';
+  const rows = state.crew.filter(inGroup).slice().sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name));
+  let rank = 0, last = null;
+  const ranked = rows.map((c, i) => { if (c[key] !== last) { rank = i + 1; last = c[key]; } return { c, rank }; });
+  const mine = ranked.find((r) => r.c.name === state.me);
+  box.replaceChildren(
+    h('div', { class: 'row between', style: 'margin:22px 0 8px' }, h('h3', { style: 'margin:0' }, 'Leaderboard'),
+      h('div', { class: 'seg' }, ...[['total', 'Total'], ['today', 'Today']].map(([k, t]) => h('button', { class: boardMode === k ? 'on' : '', onclick: () => { boardMode = k; renderBoard(); } }, t)))),
+    mine ? h('div', { class: 'mute', style: 'margin-bottom:8px' }, `You are #${mine.rank} of ${rows.length}${curCrew() ? ` in ${curCrew().name}` : ' among your friends'}.`) : null,
+    h('div', { class: 'list board' }, ...ranked.map(({ c, rank: r }) => h('div', { class: c.name === state.me ? 'me' : '' },
+      h('div', { class: 'rk' }, '#' + r),
+      h('div', { class: 'nm' }, h('a', { href: '#', class: 'who', onclick: (e) => { e.preventDefault(); openProfile(c.name); } }, c.name), c.name === state.me ? ' (you)' : ''),
+      h('div', { class: 'num' }, c[key], h('small', {}, 'push-ups'))))));
+}
+
+// ---------- a friend's profile ----------
+async function openProfile(name) {
+  const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && veil.remove() });
+  const body = h('div', {}, h('div', { class: 'mute' }, 'Loading...'));
+  veil.append(h('div', { class: 'vault profile' }, h('button', { class: 'ghost icon x', title: 'Close', 'aria-label': 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), body));
+  document.body.append(veil);
+  try {
+    const p = await api(`/api/profile/${encodeURIComponent(name)}?today=${localDay()}`);
+    const stat = (n, label) => h('div', { class: 'stat' }, h('div', { class: 'big2' }, n), h('div', { class: 'mute' }, label));
+    body.replaceChildren(
+      h('h3', {}, p.name, p.name === state.me ? ' (you)' : '', p.title ? h('span', { class: 'ttl' }, ' ' + p.title) : null),
+      h('div', { class: 'mute' }, `Joined ${new Date(p.joined).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}${p.groups.length ? ' · ' + p.groups.join(', ') : ''}`),
+      h('div', { class: 'stats' }, stat(p.streak, p.streak === 1 ? 'day streak' : 'day streak'), stat(p.best, 'best streak'), stat(p.todayPushups, 'push-ups today'), stat(p.totalPushups, 'push-ups total')),
+      h('h4', { style: 'margin:18px 0 8px' }, `Achievements (${p.achievements.length}/${p.achTotal})`),
+      p.achievements.length ? h('div', { class: 'chips' }, ...p.achievements.map((a) => h('div', { class: 'chip' }, ic(a.icon, 'sm'), a.name))) : h('div', { class: 'mute' }, 'None yet.'),
+      h('h4', { style: 'margin:18px 0 8px' }, 'Videos'),
+      ...(p.feed.length ? p.feed.map((v) => h('div', { class: 'card post' }, h('div', { class: 'meta' }, h('div', {}, h('span', { class: 'mute' }, ago(v.created))), h('span', { class: 'cnt' }, ic('fitness_center', 'sm'), v.count)), reviewChips(v), mediaBlock(v), reportBox(v))) : [h('div', { class: 'mute' }, 'No videos yet.')]));
+  } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); }
 }
 
 const when = (ms) => {
@@ -619,9 +677,8 @@ function reviewChips(v) {
   for (const d of v.dares || []) out.push(h('div', { class: 'chip' }, ic('redeem', 'sm'), `Dare from ${d.from}: ${d.text}`));
   if (v.review_status === 'pending') out.push(h('div', { class: 'chip' }, ic('hourglass_top', 'sm'), v.name === state.me ? 'Waiting for a friend to review. It counts once they accept.' : 'Waiting for a review.'));
   else if (v.review_status === 'rejected') out.push(h('div', { class: 'chip bad' }, ic('block', 'sm'), v.reviewer ? `${v.reviewer} reported it: ${state.reviewReasons[v.review_reason] || 'not accepted'}${v.review_note ? ` ("${v.review_note}")` : ''}. The app checked the reason and agreed. It does not count.` : `${state.reviewReasons[v.review_reason] || 'Not accepted'}. It does not count.`));
-  else if (v.review_reason === 'ai') out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), v.name === state.me ? 'Counted by the app. For 24 hours a friend can report it, with a reason.' : v.confidence === 'high' ? 'Counted by the app.' : 'Counted by the app, but it was not sure. Worth a look.'));
-  else if (v.reviewer) out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), `Accepted by ${v.reviewer}`));
-  else if (v.review_reason === 'auto') out.push(h('div', { class: 'chip' }, ic('verified', 'sm'), 'Accepted automatically: the app was sure and no friend looked in 24 hours'));
+  else if (v.review_reason === 'ai' || v.review_reason === 'ai-final' || v.review_reason === 'auto') out.push(h('div', { class: 'chip' }, ic('check_circle', 'sm'), `Done ${plural(v.count, 'push-up')}`, h('span', { class: 'mute' }, v.review_reason !== 'ai' ? '' : v.name === state.me ? ' · friends can report it for 24 hours' : v.confidence === 'high' ? '' : ' · the app was not sure, worth a look')));
+  else if (v.reviewer) out.push(h('div', { class: 'chip' }, ic('check_circle', 'sm'), `Done ${plural(v.count, 'push-up')}. Accepted by ${v.reviewer}`));
   return out.length ? h('div', {}, out) : null;
 }
 
@@ -721,7 +778,7 @@ async function start(file) {
 
 const CONF_TEXT = {
   high: 'Confident count', medium: 'Fairly confident', low: 'Not sure, check it',
-  'no-person': 'No person found', 'no-pushups': 'No push-ups found', none: 'No push-ups found',
+  'no-person': 'No person found', 'no-pushups': 'No push-ups found', 'no-plank': 'Not in push-up position', none: 'No push-ups found',
 };
 
 function showResult(work, url, { result, duration }, file) {
@@ -732,10 +789,11 @@ function showResult(work, url, { result, duration }, file) {
   const graph = h('canvas', { class: 'graph' });
   const conf = h('div', { class: 'conf ' + (r.confidence === 'none' ? 'none' : r.confidence) }, CONF_TEXT[r.confidence] || '');
   const notes = [];
-  if (r.count === 0) notes.push(r.confidence === 'no-person' ? 'I could not see a person in this video. Film your whole body in the frame.' : 'I did not see any full push-ups. Make sure your elbows bend and your whole body is in view.');
+  if (r.count === 0) notes.push(r.confidence === 'no-person' ? 'I could not see a person in this video. Film your whole body in the frame.' : r.confidence === 'no-plank' ? 'Push-ups only count on hands and feet: body in one straight line, legs straight, knees off the floor, whole body in the frame from head to feet.' : 'I did not see any full push-ups. Make sure your elbows bend and your whole body is in view.');
   if (r.count > 0 && r.confidence !== 'high') notes.push(`Check the video: a second method counted ${r.altCount}.`);
-  const questOn = activeQuest && r.count >= activeQuest.reps ? activeQuest : null;
-  if (activeQuest) notes.push(questOn ? `This counts for the quest "${activeQuest.name}".` : `The quest "${activeQuest.name}" needs ${activeQuest.reps} push-ups, so this posts as a normal video with no quest reward.`);
+  let count = r.count; // you can lower it if the app counted too many, never raise it
+  const questOn = () => (activeQuest && count >= activeQuest.reps && r.confidence === 'high' ? activeQuest : null);
+  if (activeQuest) notes.push(questOn() ? `This counts for the quest "${activeQuest.name}" if friends do not report it.` : r.confidence !== 'high' && count >= activeQuest.reps ? `The app was not completely sure about this count, so it cannot count for the quest "${activeQuest.name}". Film it again, whole body in view.` : `The quest "${activeQuest.name}" needs ${activeQuest.reps} push-ups, so this posts as a normal video with no quest reward.`);
   if (r.count > 0 && state.crew.length > 1) notes.push('It counts at once. For 24 hours your friends can watch it and report it, with a reason the app checks. Real push-ups: straight body, knees off the floor.');
   if (r.count > 0) {
     const me = state.crew.find((c) => c.name === state.me);
@@ -744,28 +802,41 @@ function showResult(work, url, { result, duration }, file) {
       : total >= need ? `That reaches today's target of ${need}, so it keeps your streak and earns a key.`
       : `Today's target is ${need}. With this you would have ${total}, so you still need ${need - total} more today.`);
   }
+  const bigNum = h('div', { class: 'big' }, count);
+  const minus = h('button', { class: 'ghost icon', 'aria-label': 'One less', onclick: () => setCount(count - 1) }, ic('remove', 'sm'));
+  const plus = h('button', { class: 'ghost icon', 'aria-label': 'One more', onclick: () => setCount(count + 1) }, ic('add', 'sm'));
+  const setCount = (n) => { count = Math.max(1, Math.min(r.count, n)); bigNum.textContent = count; minus.disabled = count <= 1; plus.disabled = count >= r.count; if (activeQuest && r.count >= activeQuest.reps && count < activeQuest.reps) toast(`Below the quest target of ${activeQuest.reps}, so this will post without the quest.`, 'info'); };
   work.replaceChildren(
-    h('div', { class: 'result' }, h('div', { class: 'big' }, r.count), h('div', {}, h('div', {}, 'push-ups counted'), conf),
+    h('div', { class: 'result' }, bigNum, h('div', {}, h('div', {}, 'push-ups counted'), conf, r.count > 0 ? h('div', { class: 'row', style: 'margin-top:6px' }, minus, plus, h('span', { class: 'mute' }, 'Too many? Lower it.')) : null),
       h('div', { style: 'margin-left:auto' }, h('div', { class: 'row' }, redo, postBtn))),
     h('div', { class: 'mute', style: 'margin-top:8px' }, notes.join(' ')),
     graph, preview);
   requestAnimationFrame(() => drawGraph(graph, r));
   postBtn.disabled = r.count === 0;
+  if (r.count > 0) setCount(count);
   postBtn.onclick = async () => {
     postBtn.disabled = true; postBtn.textContent = 'Uploading...';
     try {
       const maxBytes = (state.maxMB || 300) * 1048576;
       let payload = file;
-      if (file.size > maxBytes) {
+      const isMov = /quicktime/i.test(file.type) || /\.(mov|hevc|heic)$/i.test(file.name || '');
+      if (isMov && canShrink()) {
+        postBtn.textContent = 'Preparing video... 0%';
+        toast('Converting the iPhone video so everyone can watch it. Keep this tab open.', 'compress');
+        try { payload = await shrinkVideo(file, { maxBytes, onProgress: (p) => (postBtn.textContent = `Preparing video... ${Math.round(p * 100)}%`) }); postBtn.textContent = 'Uploading...'; }
+        catch { payload = file; toast('Could not convert this video. Uploading the original; Android friends may not be able to play it.', 'warning'); }
+      }
+      if (payload.size > maxBytes) {
         if (!canShrink()) throw new Error(`This video is over ${state.maxMB} MB and your browser cannot shrink it. Use a shorter clip.`);
         postBtn.textContent = 'Shrinking video... 0%';
         toast('Shrinking the video to fit. Keep this tab open.', 'compress');
-        payload = await shrinkVideo(file, { maxBytes, onProgress: (p) => (postBtn.textContent = `Shrinking video... ${Math.round(p * 100)}%`) });
+        payload = await shrinkVideo(payload, { maxBytes, onProgress: (p) => (postBtn.textContent = `Shrinking video... ${Math.round(p * 100)}%`) });
         if (payload.size > maxBytes) throw new Error(`Still over ${state.maxMB} MB after shrinking. Use a shorter clip (under about 1 minute).`);
         postBtn.textContent = 'Uploading...';
       }
-      const q = new URLSearchParams({ day: localDay(), count: r.count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
-      if (questOn) q.set('quest', questOn.id);
+      const q = new URLSearchParams({ day: localDay(), count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
+      const qOn = questOn();
+      if (qOn) q.set('quest', qOn.id);
       const up0 = performance.now();
       const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': payload.type || 'video/mp4' }, body: payload });
       const body = await res.json();
