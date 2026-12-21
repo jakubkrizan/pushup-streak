@@ -45,6 +45,7 @@ const dayToNum = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
 const numToDay = (n) => new Date(n * 864e5).toISOString().slice(0, 10);
 // weeks run Monday to Sunday; 1970-01-01 was a Thursday
 const weekStart = (dayNum) => dayNum - ((dayNum + 3) % 7);
+const CROWN_REWARD = { keys: 1, gems: 30 }; // paid once to the winner of each group each week
 const CROWN_EXTRAS = [5, 10, 25]; // the winner's dare is free; extra push-ups up to this, or any video dare
 
 // who did the most push-ups in this group in the week that started on weekNum (approved videos only); needs 2+ members and at least one push-up
@@ -54,13 +55,15 @@ async function weekWinner(db, crewId, weekNum) {
   return r && r.s > 0 ? { id: r.id, name: r.name, pushups: r.s } : null;
 }
 // for each of my groups: last week's winner, and whether the winner's free dare of this week is still there
-async function crownsFor(db, userId, today) {
+async function crownsFor(db, userId, today, env) {
   const wk = weekStart(dayToNum(today)), out = [];
   for (const c of await myCrews(db, userId)) {
     const w = await weekWinner(db, c.id, wk - 7);
     if (!w) continue;
     const used = await first(db, 'SELECT u.name FROM crown_used k JOIN users u ON u.id=k.to_id WHERE k.crew_id=? AND k.week=?', c.id, wk);
-    out.push({ crew: c.id, crewName: c.name, winner: w.name, pushups: w.pushups, mine: w.id === userId, used: used ? used.name : null, endsIn: wk + 7 - dayToNum(today) });
+    let paid = false;
+    if (w.id === userId && (await run(db, 'INSERT OR IGNORE INTO crown_paid(crew_id,week,user_id) VALUES(?,?,?)', c.id, wk, userId)).meta.changes) { await addReward(db, userId, CROWN_REWARD, env); paid = true; }
+    out.push({ reward: CROWN_REWARD, paidNow: paid, crew: c.id, crewName: c.name, winner: w.name, pushups: w.pushups, mine: w.id === userId, used: used ? used.name : null, endsIn: wk + 7 - dayToNum(today) });
   }
   return out;
 }
@@ -81,6 +84,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS dares (id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, extra INTEGER NOT NULL DEFAULT 0, challenge TEXT, cost INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', video_id INTEGER, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS claimed (user_id INTEGER NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (user_id, d))`,
   `CREATE TABLE IF NOT EXISTS titles (user_id INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY (user_id, title))`,
+  `CREATE TABLE IF NOT EXISTS crown_paid (crew_id INTEGER NOT NULL, week INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (crew_id, week))`,
   `CREATE TABLE IF NOT EXISTS crown_used (crew_id INTEGER NOT NULL, week INTEGER NOT NULL, user_id INTEGER NOT NULL, to_id INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (crew_id, week))`,
   `CREATE TABLE IF NOT EXISTS powers (user_id INTEGER NOT NULL, day TEXT NOT NULL, title TEXT NOT NULL, paid INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day))`,
   `CREATE TABLE IF NOT EXISTS rests (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day))`,
@@ -605,7 +609,7 @@ export default {
         const paidToday = doneToday.reduce((t, r) => t + r.n, 0);
         const quests = { today: questsFor(today).map((q) => ({ ...q, done: doneToday.find((r) => r.quest === q.id)?.n || 0 })), paidToday, cap: QUEST_CAP_PER_DAY, needsFriend: !(await friendIds(db, user.id)).length };
         const progress = await achProgress(db, user.id, st.best);
-        return json({ me: user.name, crews, crowns: await crownsFor(db, user.id, today), crownDares: { extras: CROWN_EXTRAS }, quests, titles: await titlesState(db, user.id, today), progress, achUnits: ACH_UNIT, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), partMB: PART_BYTES / 1048576, maxUploadMB: MAX_UPLOAD / 1048576, storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+        return json({ me: user.name, crews, crowns: await crownsFor(db, user.id, today, env), crownDares: { extras: CROWN_EXTRAS }, quests, titles: await titlesState(db, user.id, today), progress, achUnits: ACH_UNIT, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), partMB: PART_BYTES / 1048576, maxUploadMB: MAX_UPLOAD / 1048576, storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
       }
 
       // one part of a big video; the parts are joined when the video is posted (POST /api/videos?upload=...)

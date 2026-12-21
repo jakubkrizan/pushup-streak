@@ -44,3 +44,25 @@ export async function shrinkVideo(file, { maxBytes, onProgress }) {
   URL.revokeObjectURL(url);
   return new Blob(chunks, { type: mimeType.split(';')[0] });
 }
+
+// Fast path: hardware video encoding (WebCodecs) through Mediabunny. Much faster than playing the video in real
+// time: a minute of video takes a few seconds. Returns null if this browser cannot do it, so the caller falls back.
+export const canShrinkFast = () => typeof VideoEncoder !== 'undefined' && typeof VideoDecoder !== 'undefined';
+const MB = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.8/+esm';
+
+export async function shrinkFast(file, { maxBytes, onProgress }) {
+  const { Input, Output, Conversion, ALL_FORMATS, BlobSource, BufferTarget, Mp4OutputFormat } = await import(MB);
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  if (!track) throw new Error('No video found.');
+  const dur = await input.computeDuration();
+  const scale = Math.min(1, 540 / Math.min(track.displayWidth, track.displayHeight));
+  const width = Math.max(2, Math.round((track.displayWidth * scale) / 2) * 2), height = Math.max(2, Math.round((track.displayHeight * scale) / 2) * 2);
+  const bitrate = Math.max(300_000, Math.min(1_200_000, Math.floor((maxBytes * 0.75 * 8) / Math.max(1, dur))));
+  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() });
+  const conversion = await Conversion.init({ input, output, video: { width, height, fit: 'fill', bitrate, codec: 'avc', frameRate: 30 }, audio: { discard: true } });
+  if (!conversion.isValid) throw new Error('This video cannot be converted here.');
+  conversion.onProgress = (p) => onProgress?.(p);
+  await conversion.execute();
+  return new Blob([output.target.buffer], { type: 'video/mp4' });
+}

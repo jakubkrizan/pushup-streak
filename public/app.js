@@ -1,4 +1,4 @@
-import { shrinkVideo, canShrink } from './shrink.js';
+import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, DrawingUtils, PoseLandmarker } from './analyze.js';
 
 const app = document.getElementById('app');
@@ -672,7 +672,8 @@ function renderCrown() {
     const days = k.endsIn <= 1 ? 'today' : `in ${k.endsIn} days`;
     const head = h('div', { class: 'row', style: 'gap:10px;align-items:flex-start' }, ic('emoji_events'), h('div', {},
       h('div', { class: 'nm' }, k.mine ? `You won last week in ${k.crewName}` : `${k.winner} won last week in ${k.crewName}`),
-      h('div', { class: 'sub' }, `${k.pushups} push-ups. ${k.used ? `The winner's free dare went to ${k.used}.` : k.mine ? `Dare anyone in the group for free. The crown runs out ${days}.` : `${k.winner} can dare anyone in this group for free until ${days === 'today' ? 'tonight' : 'the week ends'}.`}`)));
+      h('div', { class: 'sub' }, `${k.pushups} push-ups.${k.mine ? ` Prize: ${k.reward.keys} key and ${k.reward.gems} gems.` : ''} ${k.used ? `The winner's free dare went to ${k.used}.` : k.mine ? `Dare anyone in the group for free. The crown runs out ${days}.` : `${k.winner} can dare anyone in this group for free until ${days === 'today' ? 'tonight' : 'the week ends'}.`}`)));
+    if (k.paidNow) toast(`You won last week in ${k.crewName}: +${k.reward.keys} key and +${k.reward.gems} gems.`, 'emoji_events');
     const card = h('div', { class: 'card', style: 'margin-top:14px' }, head);
     if (k.mine && !k.used) {
       const crew = (state.crews || []).find((c) => c.id === k.crew);
@@ -962,7 +963,16 @@ function showResult(work, url, { result, duration }, file) {
       // try to convert them to a small MP4 here. Converting is fragile on iPhones (it needs the screen on and the
       // tab open), so if it fails, send the original as long as the server can take it.
       const isMov = /quicktime/i.test(file.type || '') || /\.(mov|hevc)$/i.test(file.name || '');
-      if ((file.size > maxBytes || isMov) && canShrink()) {
+      // Fast path first (hardware encoding, many times faster than real time). Anything over 8 MB is worth it: it uploads sooner too.
+      if ((file.size > 8 * 1048576 || isMov) && canShrinkFast()) {
+        try {
+          postBtn.textContent = 'Making it smaller... 0%';
+          const small = await Promise.race([shrinkFast(file, { maxBytes, onProgress: (p) => (postBtn.textContent = `Making it smaller... ${Math.round(p * 100)}%`) }),
+            new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(40, duration * 1.5) * 1000))]);
+          if (small.size > 20000 && small.size < file.size) payload = small;
+        } catch (e) { console.warn('fast shrink failed, using the slow way', e); }
+      }
+      if (payload === file && (file.size > maxBytes || isMov) && canShrink()) {
         try {
           postBtn.textContent = 'Shrinking video... 0%';
           toast('Making the video smaller. Keep the screen on and this tab open.', 'compress');

@@ -31,6 +31,10 @@ for (const [n, c] of [['Bo', 30], ['Ann', 20], ['Cy', 5]]) sql(`INSERT INTO vide
 st = await state(A);
 const crowns = st.crowns;
 ok(crowns.length >= 1 && crowns.every((k) => k.winner === 'Bo' && k.pushups === 30), 'Bo won last week with 30 push-ups');
+const bw = (await state(B)).wallet;
+ok(bw.keys >= 1 && bw.gems >= 30, 'the winner got the prize: a key and 30 gems');
+const bw2 = (await state(B)).wallet;
+ok(bw2.keys === bw.keys && bw2.gems === bw.gems, 'the prize is paid only once');
 ok(crowns.every((k) => !k.mine) && (await state(B)).crowns.every((k) => k.mine), 'only the winner sees the crown as theirs');
 const crew = crowns[0].crew;
 const dare = (u, extra = {}) => call(u, 'POST', '/api/crown', { crew, to: 'Ann', day: today, kind: 'extra', n: 10, ...extra });

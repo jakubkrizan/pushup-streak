@@ -115,7 +115,11 @@ To try the Cloudflare version locally: copy `.dev.vars.example` to `.dev.vars`, 
 
 ## Weekly winner
 
-Weeks run Monday to Sunday. The member of a group (2 or more people) with the most approved push-ups in the week that just ended wears the crown for the new week: once, they can dare anyone in that group for free (5, 10 or 25 extra push-ups, or any video dare). `/api/crown`, tested in `test/crown.api.test.mjs`.
+Weeks run Monday to Sunday. The member of a group (2 or more people) with the most approved push-ups in the week that just ended wins 1 key and 30 gems and wears the crown for the new week: once, they can dare anyone in that group for free (5, 10 or 25 extra push-ups, or any video dare). `/api/crown`, tested in `test/crown.api.test.mjs`.
+
+## Uploading
+
+Videos over 8 MB (and iPhone .mov files) are re-encoded in the browser before sending: WebCodecs hardware encoding through Mediabunny (loaded from a CDN), 540 px short side, about 1.2 Mbit/s, no audio. A 42 s clip of 12.5 MB becomes 6 MB in 5 s. Browsers without WebCodecs fall back to the old real-time method.
 
 ## How it counts
 
