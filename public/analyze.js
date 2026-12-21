@@ -11,12 +11,39 @@ const modelUrl = () => globalThis.POSE_MODEL_URL || DEFAULT_MODEL;
 let landmarkerPromise = null;
 let lastTs = 0;
 
-export function loadModel() {
+// iPhones and iPads (every browser there, Chrome and Google included, runs on Safari's engine). The GPU path of the
+// pose network can hang there for good, so they use the CPU path, which is fast enough at 15 frames a second.
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+const timeout = (p, ms, msg) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(msg)), ms))]);
+
+// Download the model once, showing how far it got (about 9 MB; slow on mobile data the first time, then cached).
+async function fetchModel(onStage) {
+  const r = await fetch(modelUrl());
+  if (!r.ok || !r.body) throw new Error('Could not download the pose network. Check your connection and try again.');
+  const total = Number(r.headers.get('content-length')) || 0;
+  const reader = r.body.getReader(); const chunks = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    onStage?.(`Downloading the pose network... ${(got / 1048576).toFixed(1)}${total ? ' of ' + (total / 1048576).toFixed(1) : ''} MB`);
+  }
+  const out = new Uint8Array(got); let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
+// onStage(text) is told what is happening, so the screen never just says "loading" forever.
+export function loadModel(onStage) {
   if (!landmarkerPromise) {
     landmarkerPromise = (async () => {
-      const fileset = await FilesetResolver.forVisionTasks(WASM);
+      onStage?.('Downloading the pose network...');
+      const [fileset, model] = await timeout(Promise.all([FilesetResolver.forVisionTasks(WASM), fetchModel(onStage)]), 180000,
+        'Downloading the pose network took too long. Check your connection and try again.');
+      onStage?.('Starting the pose network (the first time it downloads about 10 MB more)...');
       const make = (delegate) => PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: modelUrl(), delegate },
+        baseOptions: { modelAssetBuffer: model, delegate },
         runningMode: 'VIDEO',
         numPoses: 1,
         minPoseDetectionConfidence: 0.4,
@@ -24,9 +51,10 @@ export function loadModel() {
         minTrackingConfidence: 0.4,
       });
       // GPU is faster, but on some machines it hangs instead of failing: give it 10 s, then use CPU.
-      try {
-        return await Promise.race([make('GPU'), new Promise((_, rej) => setTimeout(() => rej(new Error('gpu timeout')), 10000))]);
-      } catch { return await make('CPU'); }
+      if (!isIOS()) {
+        try { return await timeout(make('GPU'), 10000, 'gpu timeout'); } catch { /* use the CPU */ }
+      }
+      return await timeout(make('CPU'), 120000, 'The pose network did not start. Close other apps and tabs, reload the page and try again.');
     })().catch((e) => { landmarkerPromise = null; throw e; });
   }
   return landmarkerPromise;

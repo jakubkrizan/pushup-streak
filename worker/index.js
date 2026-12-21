@@ -8,7 +8,32 @@ import { rollPrize, PRIZES, TITLES, TITLE_DUPLICATE_GEMS, PASS_EXCESS_GEMS, CHES
 import { ACHIEVEMENTS, ACH_UNIT } from '../achievements.js';
 import { judgeReport } from '../judge.js';
 
-const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; the browser shrinks bigger videos before upload
+const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; one request carries at most this much
+// Bigger videos (an iPhone clip is often 30-100 MB) are sent in parts of PART_BYTES and kept as several KV values.
+// The file name says how many: "abc~3.mov" is stored as "abc~3.mov#0", "#1", "#2".
+const PART_BYTES = 16 * 1024 * 1024;
+const MAX_PARTS = 12;
+const MAX_UPLOAD = PART_BYTES * MAX_PARTS; // 192 MiB
+const partsOf = (file) => { const m = /~(\d+)\.\w+$/.exec(file || ''); return m ? Number(m[1]) : 0; };
+async function deleteVideoFile(env, file) {
+  if (!file) return;
+  const n = partsOf(file);
+  if (!n) return env.VIDEOS.delete(file);
+  for (let i = 0; i < n; i++) await env.VIDEOS.delete(`${file}#${i}`);
+}
+// Bytes start..end (inclusive) of a stored video, reading only the parts that hold them.
+async function readVideoRange(env, file, start, end) {
+  const n = partsOf(file);
+  if (!n) { const buf = await env.VIDEOS.get(file, 'arrayBuffer'); return buf && new Uint8Array(buf, start, end - start + 1); }
+  const out = new Uint8Array(end - start + 1);
+  for (let i = Math.floor(start / PART_BYTES); i <= Math.floor(end / PART_BYTES); i++) {
+    const buf = await env.VIDEOS.get(`${file}#${i}`, 'arrayBuffer');
+    if (!buf) return null;
+    const base = i * PART_BYTES, from = Math.max(start, base) - base, to = Math.min(end, base + buf.byteLength - 1) - base;
+    out.set(new Uint8Array(buf, from, to - from + 1), base + from - start);
+  }
+  return out;
+}
 const SESSION_DAYS = 90;
 const INVITE_DAYS = 7;
 const MAX_CREWS = 8, MAX_CREW_SIZE = 20; // groups per person, people per group
@@ -114,7 +139,7 @@ async function enforceStorage(env) {
   const vids = await all(db, 'SELECT id, size, created, delete_at, deleted, file FROM videos WHERE deleted=0');
   const plan = planRetention(vids, limitBytes(env), Date.now(), { graceMs: graceMs(env) });
   for (const id of plan.deleteNow) {
-    await env.VIDEOS.delete(vids.find((v) => v.id === id).file);
+    await deleteVideoFile(env, vids.find((v) => v.id === id).file);
     await run(db, "UPDATE videos SET deleted=1, file='' WHERE id=?", id); // the push-up count stays
   }
   for (const id of plan.mark) await run(db, 'UPDATE videos SET delete_at=? WHERE id=?', plan.deleteAt, id);
@@ -127,7 +152,7 @@ async function dropFile(db, env, id) {
   if (!dropAfterReview(env)) return;
   const v = await first(db, 'SELECT file FROM videos WHERE id=? AND deleted=0', id);
   if (!v) return;
-  if (v.file) await env.VIDEOS.delete(v.file);
+  await deleteVideoFile(env, v.file);
   await run(db, "UPDATE videos SET deleted=1, file='' WHERE id=?", id);
 }
 // ---------- public sign-up: bot check ----------
@@ -339,7 +364,7 @@ async function buildFeed(db, viewerId, ids, limit) {
 
 // ---------- the Worker ----------
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     try {
       const db = env.DB;
       await ensureSchema(db);
@@ -531,7 +556,20 @@ export default {
         const paidToday = doneToday.reduce((t, r) => t + r.n, 0);
         const quests = { today: questsFor(today).map((q) => ({ ...q, done: doneToday.find((r) => r.quest === q.id)?.n || 0 })), paidToday, cap: QUEST_CAP_PER_DAY, needsFriend: !(await friendIds(db, user.id)).length };
         const progress = await achProgress(db, user.id, st.best);
-        return json({ me: user.name, crews, quests, progress, achUnits: ACH_UNIT, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+        return json({ me: user.name, crews, quests, progress, achUnits: ACH_UNIT, dares: { incoming, sent }, shop: { dayOff: { price: dayOffPrice(await restsLast7(db, user.id, today)) }, extras: EXTRA_DARES, challenges: CHALLENGES, maxExtra: MAX_EXTRA_PER_DAY }, wallet: await walletOf(db, user.id, env), crew: await crewStatus(db, user.id, today), feed, achievements: ACHIEVEMENTS, claimed, unlocked, reviewReasons: REVIEW_REASONS, maxMB: Math.floor(MAX_BYTES / 1048576), partMB: PART_BYTES / 1048576, maxUploadMB: MAX_UPLOAD / 1048576, storage: { usedPct: Math.round(((await usedBytes(db)) / limitBytes(env)) * 100) } });
+      }
+
+      // one part of a big video; the parts are joined when the video is posted (POST /api/videos?upload=...)
+      if (m === 'POST' && p === '/api/videos/part') {
+        const upload = url.searchParams.get('upload') || '';
+        const n = Number(url.searchParams.get('n'));
+        const len = Number(req.headers.get('content-length') || 0);
+        if (!/^[0-9a-f]{16,40}$/.test(upload) || !Number.isInteger(n) || n < 0 || n >= MAX_PARTS) return fail(400, 'Bad upload.');
+        if (!len || len > PART_BYTES || !req.body) return fail(413, 'Bad part size.');
+        const bytes = await req.arrayBuffer();
+        if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
+        await env.VIDEOS.put(`up:${user.id}:${upload}:${n}`, bytes, { expirationTtl: 3 * 3600 });
+        return json({ ok: true });
       }
 
       if (m === 'POST' && p === '/api/videos') {
@@ -540,12 +578,16 @@ export default {
         const duration = Number(url.searchParams.get('duration')) || null;
         const method = (url.searchParams.get('method') || '').slice(0, 20);
         const confidence = (url.searchParams.get('confidence') || '').slice(0, 10);
-        const mime = String(req.headers.get('content-type') || '').split(';')[0];
-        const len = Number(req.headers.get('content-length') || 0);
+        const upload = url.searchParams.get('upload') || '';
+        const parts = Number(url.searchParams.get('parts'));
+        const multi = !!upload;
+        const mime = String((multi && url.searchParams.get('type')) || req.headers.get('content-type') || '').split(';')[0];
+        const len = multi ? Number(url.searchParams.get('size')) : Number(req.headers.get('content-length') || 0);
+        if (multi && (!/^[0-9a-f]{16,40}$/.test(upload) || !Number.isInteger(parts) || parts < 1 || parts > MAX_PARTS)) return fail(400, 'Bad upload.');
         if (!DAY_RE.test(day || '') || Math.abs(dayToNum(day) - dayToNum(new Date().toISOString().slice(0, 10))) > 1) return fail(400, 'Bad date.');
         if (!Number.isInteger(count) || count < 0 || count > 500) return fail(400, 'Bad count.');
         if (!/^video\/[\w.+-]+$/.test(mime)) return fail(400, 'Send a video file.');
-        if (!len || len > MAX_BYTES || !req.body) return fail(413, `Video must be under ${MAX_BYTES / 1048576} MB.`);
+        if (multi ? !(len > 0 && len <= MAX_UPLOAD) : !len || len > MAX_BYTES || !req.body) return fail(413, `Video must be under ${(multi ? MAX_UPLOAD : MAX_BYTES) / 1048576} MB.`);
         const questId = (url.searchParams.get('quest') || '').slice(0, 40);
         let quest = null;
         if (questId) {
@@ -558,18 +600,39 @@ export default {
         await enforceStorage(env);
         if (!canStore(await usedBytes(db), len, limitBytes(env))) return fail(507, 'Storage is full right now. Older videos are scheduled for deletion; try again after they are removed, or ask the owner to raise the limit.');
         const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
-        const key = randomHex(12) + ext;
-        const bytes = await req.arrayBuffer();
-        if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
+        const key = randomHex(12) + (multi ? `~${parts}` : '') + ext;
+        let bytes = null;
+        const partKeys = multi ? [...Array(parts).keys()].map((i) => `up:${user.id}:${upload}:${i}`) : [];
+        if (multi) {
+          // the sizes must add up; each part is checked when it is moved into place
+          let total = 0;
+          for (let i = 0; i < parts; i++) total += i < parts - 1 ? PART_BYTES : len - PART_BYTES * (parts - 1);
+          if (len <= PART_BYTES * (parts - 1) || total !== len) return fail(400, 'Bad upload.');
+        } else {
+          bytes = await req.arrayBuffer();
+          if (bytes.byteLength !== len) return fail(400, 'Upload incomplete.');
+        }
         // with friends, a friend has to look at the video before it counts. Alone, nobody can, so it counts at once. (Set the variable REQUIRE_REVIEW to 0 to switch review off.)
         // the app counts it and it counts at once. Friends get a window to watch it and report it (with a reason the AI checks).
         // Alone, nobody can report it, so it is not stored at all (the person keeps it on their own device).
         const status = 'approved';
         const hasFriends = (await friendIds(db, user.id)).length > 0;
         const stored = hasFriends || !dropAfterReview(env);
-        if (stored) await env.VIDEOS.put(key, bytes);
+        if (multi) {
+          // move the parts into place (KV has no rename), checking each size on the way
+          for (let i = 0; i < parts; i++) {
+            const buf = await env.VIDEOS.get(partKeys[i], 'arrayBuffer');
+            const want = i < parts - 1 ? PART_BYTES : len - PART_BYTES * (parts - 1);
+            if (!buf || buf.byteLength !== want) {
+              for (let j = 0; j < i; j++) await env.VIDEOS.delete(`${key}#${j}`);
+              return fail(400, 'Part of the upload is missing. Please post it again.');
+            }
+            if (stored) await env.VIDEOS.put(`${key}#${i}`, buf);
+          }
+          for (const k of partKeys) await env.VIDEOS.delete(k);
+        } else if (stored) await env.VIDEOS.put(key, bytes);
         const r = await run(db, 'INSERT INTO videos(user_id,day,count,method,confidence,duration,file,mime,created,size,review_status,deleted,quest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-          user.id, day, count, method, confidence, duration, stored ? key : '', mime, Date.now(), stored ? bytes.byteLength : 0, status, stored ? 0 : 1, quest ? quest.id : null);
+          user.id, day, count, method, confidence, duration, stored ? key : '', mime, Date.now(), stored ? len : 0, status, stored ? 0 : 1, quest ? quest.id : null);
         if (hasFriends && count > 0) await run(db, "UPDATE videos SET review_reason='ai' WHERE id=?", r.meta.last_row_id);
         await enforceStorage(env);
         await run(db, "UPDATE dares SET video_id=? WHERE to_id=? AND day=? AND kind='challenge' AND status='open' AND video_id IS NULL", r.meta.last_row_id, user.id, day);
@@ -742,31 +805,55 @@ export default {
         const v = await first(db, 'SELECT file, user_id FROM videos WHERE id=?', Number(del[1]));
         if (!v || v.user_id !== user.id) return fail(404, 'not found');
         await run(db, 'DELETE FROM videos WHERE id=?', Number(del[1]));
-        if (v.file) await env.VIDEOS.delete(v.file);
+        await deleteVideoFile(env, v.file);
         return json({ ok: true });
       }
 
       const media = /^\/media\/(\d+)$/.exec(p);
       if (m === 'GET' && media) {
-        const v = await first(db, 'SELECT file, mime, user_id, deleted FROM videos WHERE id=?', Number(media[1]));
+        const v = await first(db, 'SELECT file, mime, user_id, deleted, size FROM videos WHERE id=?', Number(media[1]));
         if (!v) return fail(404, 'not found');
         if (v.user_id !== user.id && !(await friendIds(db, user.id)).includes(v.user_id)) return fail(404, 'not found');
         if (v.deleted) return fail(410, 'This video was deleted to free up space.');
-        const buf = await env.VIDEOS.get(v.file, 'arrayBuffer');
-        if (!buf) return fail(404, 'file missing');
-        const size = buf.byteLength;
         const h = new Headers({ 'Content-Type': v.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600' });
         const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
+        if (!partsOf(v.file)) {
+          const buf = await env.VIDEOS.get(v.file, 'arrayBuffer');
+          if (!buf) return fail(404, 'file missing');
+          const size = buf.byteLength;
+          if (range) {
+            const start = range[1] === '' ? size - Number(range[2]) : Number(range[1]);
+            const end = range[1] !== '' && range[2] !== '' ? Math.min(Number(range[2]), size - 1) : size - 1;
+            if (!(start >= 0 && start <= end && end < size)) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+            h.set('Content-Range', `bytes ${start}-${end}/${size}`);
+            h.set('Content-Length', String(end - start + 1));
+            return new Response(buf.slice(start, end + 1), { status: 206, headers: h });
+          }
+          h.set('Content-Length', String(size));
+          return new Response(buf, { headers: h });
+        }
+        // a video kept in parts: answer ranges from the parts that hold them, and stream the whole file part by part
+        const size = v.size;
         if (range) {
-          const start = range[1] === '' ? size - Number(range[2]) : Number(range[1]);
-          const end = range[1] !== '' && range[2] !== '' ? Math.min(Number(range[2]), size - 1) : size - 1;
+          let start = range[1] === '' ? size - Number(range[2]) : Number(range[1]);
+          let end = range[1] !== '' && range[2] !== '' ? Math.min(Number(range[2]), size - 1) : size - 1;
           if (!(start >= 0 && start <= end && end < size)) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+          end = Math.min(end, start + PART_BYTES - 1); // never hold more than one part's worth in memory; players ask for the rest
+          const bytes = await readVideoRange(env, v.file, start, end);
+          if (!bytes) return fail(404, 'file missing');
           h.set('Content-Range', `bytes ${start}-${end}/${size}`);
           h.set('Content-Length', String(end - start + 1));
-          return new Response(buf.slice(start, end + 1), { status: 206, headers: h });
+          return new Response(bytes, { status: 206, headers: h });
         }
+        const n = partsOf(v.file);
+        const { readable, writable } = new FixedLengthStream(size);
+        ctx.waitUntil((async () => {
+          const w = writable.getWriter();
+          try { for (let i = 0; i < n; i++) { const buf = await env.VIDEOS.get(`${v.file}#${i}`, 'arrayBuffer'); if (!buf) throw new Error('part missing'); await w.write(new Uint8Array(buf)); } await w.close(); }
+          catch (e) { await w.abort(e); }
+        })());
         h.set('Content-Length', String(size));
-        return new Response(buf, { headers: h });
+        return new Response(readable, { headers: h });
       }
 
       return fail(404, 'not found');

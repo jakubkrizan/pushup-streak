@@ -767,7 +767,7 @@ async function start(file) {
   const fill = h('div'); const bar = h('div', { class: 'bar' }, fill);
   work.replaceChildren(status, bar);
   try {
-    await loadModel();
+    await loadModel((t) => (status.textContent = t));
     const video = await loadVideo(url);
     const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, video, canvas);
     video.muted = true; video.controls = false;
@@ -796,6 +796,18 @@ const CONF_TEXT = {
   high: 'Confident count', medium: 'Fairly confident', low: 'Not sure, check it',
   'no-person': 'No person found', 'no-pushups': 'No push-ups found', 'no-plank': 'Not in push-up position', none: 'No push-ups found',
 };
+
+// Safari says "The string did not match the expected pattern" when a non-JSON answer is read as JSON: read it safely
+async function readJson(res) { const t = await res.text(); try { return JSON.parse(t); } catch { return { error: res.ok ? '' : `Upload failed (${res.status}). Please try again.` }; } }
+// a dropped connection (common on phones) is retried twice; an answer from the server is returned as it is
+async function sendWithRetry(send) {
+  for (let i = 0; ; i++) {
+    try { return await send(); } catch (e) {
+      if (i >= 2) throw new Error('The upload was cut off. Check your connection and try again.');
+      await new Promise((ok) => setTimeout(ok, 1500 * (i + 1)));
+    }
+  }
+}
 
 function showResult(work, url, { result, duration }, file) {
   const r = result;
@@ -833,32 +845,52 @@ function showResult(work, url, { result, duration }, file) {
   postBtn.onclick = async () => {
     postBtn.disabled = true; postBtn.textContent = 'Uploading...';
     try {
-      const maxBytes = (state.maxMB || 300) * 1048576;
+      const maxBytes = (state.maxMB || 300) * 1048576; // one request
+      const partBytes = (state.partMB || 0) * 1048576; // the server takes bigger videos in parts of this size
+      const maxUpload = partBytes ? (state.maxUploadMB || state.maxMB) * 1048576 : maxBytes;
       let payload = file;
-      const isMov = /quicktime/i.test(file.type) || /\.(mov|hevc|heic)$/i.test(file.name || '');
-      if (isMov && canShrink()) {
-        postBtn.textContent = 'Preparing video... 0%';
-        toast('Converting the iPhone video so everyone can watch it. Keep this tab open.', 'compress');
-        try { payload = await shrinkVideo(file, { maxBytes, onProgress: (p) => (postBtn.textContent = `Preparing video... ${Math.round(p * 100)}%`) }); postBtn.textContent = 'Uploading...'; }
-        catch { payload = file; toast('Could not convert this video. Uploading the original; Android friends may not be able to play it.', 'warning'); }
+      // iPhone videos (.mov, usually HEVC) do not play on many Android phones and PCs, and big ones cost storage:
+      // try to convert them to a small MP4 here. Converting is fragile on iPhones (it needs the screen on and the
+      // tab open), so if it fails, send the original as long as the server can take it.
+      const isMov = /quicktime/i.test(file.type || '') || /\.(mov|hevc)$/i.test(file.name || '');
+      if ((file.size > maxBytes || isMov) && canShrink()) {
+        try {
+          postBtn.textContent = 'Shrinking video... 0%';
+          toast('Making the video smaller. Keep the screen on and this tab open.', 'compress');
+          const small = await Promise.race([shrinkVideo(file, { maxBytes, onProgress: (p) => (postBtn.textContent = `Shrinking video... ${Math.round(p * 100)}%`) }),
+            new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), (duration * 3 + 30) * 1000))]); // never hang here
+          if (small.size > 20000 && small.size < file.size) payload = small;
+        } catch (e) {
+          if (file.size > maxUpload) throw e;
+          console.warn('shrink failed, sending the original', e);
+        }
       }
-      if (payload.size > maxBytes) {
-        if (!canShrink()) throw new Error(`This video is over ${state.maxMB} MB and your browser cannot shrink it. Use a shorter clip.`);
-        postBtn.textContent = 'Shrinking video... 0%';
-        toast('Shrinking the video to fit. Keep this tab open.', 'compress');
-        payload = await shrinkVideo(payload, { maxBytes, onProgress: (p) => (postBtn.textContent = `Shrinking video... ${Math.round(p * 100)}%`) });
-        if (payload.size > maxBytes) throw new Error(`Still over ${state.maxMB} MB after shrinking. Use a shorter clip (under about 1 minute).`);
-        postBtn.textContent = 'Uploading...';
-      }
+      if (payload.size > maxUpload) throw new Error(`This video is over ${Math.floor(maxUpload / 1048576)} MB. Use a shorter clip (under about 1 minute).`);
+      postBtn.textContent = 'Uploading...';
+      const type = /^video\//.test(payload.type || '') ? payload.type : isMov ? 'video/quicktime' : 'video/mp4';
       const q = new URLSearchParams({ day: localDay(), count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
-      const qOn = questOn();
-      if (qOn) q.set('quest', qOn.id);
+      if (questOn()) q.set('quest', questOn().id);
       const up0 = performance.now();
-      const res = await fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': payload.type || 'video/mp4' }, body: payload });
-      const body = await res.json();
+      let res;
+      if (payload.size <= maxBytes) {
+        res = await sendWithRetry(() => fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': type }, body: payload }));
+      } else {
+        // big video: send it in parts, each retried on a weak connection, then post it
+        const upload = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+        const parts = Math.ceil(payload.size / partBytes);
+        for (let i = 0; i < parts; i++) {
+          postBtn.textContent = `Uploading... ${Math.round((i / parts) * 100)}%`;
+          const chunk = payload.slice(i * partBytes, Math.min(payload.size, (i + 1) * partBytes), 'application/octet-stream');
+          const pr = await sendWithRetry(() => fetch(`/api/videos/part?upload=${upload}&n=${i}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk }));
+          if (!pr.ok) throw new Error((await readJson(pr)).error || 'Upload failed');
+        }
+        q.set('upload', upload); q.set('parts', parts); q.set('size', payload.size); q.set('type', type);
+        res = await sendWithRetry(() => fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin' }));
+      }
+      const body = await readJson(res);
       { const secs = (performance.now() - up0) / 1000; if (secs > 6 && payload.size / secs < 150000) { netw.upSlow = true; netw.times.push(secs * 1000); netBar(); toast('That upload was slow. Your Wi-Fi or signal is weak.', 'network_check'); } }
-      if (!res.ok) throw new Error(body.error || 'Upload failed');
-      localPut(body.id, file); // your own copy stays on this device
+      if (!res.ok) throw new Error(body.error || `Upload failed (${res.status}).`);
+      localPut(body.id, payload); // your own copy stays on this device (the smaller one if it was shrunk; the original is still in your gallery)
       const st = body.streak;
       if (body.status === 'pending') toast('Posted. It counts once it is accepted.', 'hourglass_top');
       else if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key. Tomorrow: ${st.streak + 1} push-ups.`, 'key');
