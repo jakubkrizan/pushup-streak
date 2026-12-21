@@ -170,6 +170,12 @@ const front = countPushups(fx.frames.map((f) => ({ t: f.t, i: ex(f.i), w: ex(f.w
 const frontOk = front.count === 10;
 if (!frontOk) fails.push(`real front-view video: got ${front.count} (${front.method}, ${front.confidence}), true count is 10`);
 
+// a real video: 20 feet-up push-ups from a low side angle, one arm hidden. Must count 20 and be sure enough for a quest
+const fu = JSON.parse(readFileSync(new URL('./fixtures/feet-up-20.json', import.meta.url), 'utf8'));
+const feetUp = countPushups(fu.frames.map((f) => ({ t: f.t, i: ex(f.i), w: ex(f.w) })));
+const feetUpOk = feetUp.count === 20 && feetUp.confidence === 'high';
+if (!feetUpOk) fails.push(`real feet-up video: got ${feetUp.count} (${feetUp.method}, ${feetUp.confidence}), true count is 20, needs high`);
+
 console.log('\nPush-up counter: synthetic multi-angle test');
 console.log('-------------------------------------------');
 for (const y of yaws) console.log(`camera yaw ${String(y).padStart(3)}deg   exact ${byYaw[y].ok}/${byYaw[y].n}`);
@@ -178,6 +184,7 @@ console.log(`within +-1:       ${within1}/${total} (${((100 * within1) / total).
 console.log(`plank-hold -> 0:  ${negOk}/${negN}`);
 console.log(`height fallback:  ${fbOk}/${fbN}`);
 console.log(`real front video: ${front.count} of 10 (${front.method}, ${front.confidence})`);
+console.log(`real feet-up video: ${feetUp.count} of 20 (${feetUp.method}, ${feetUp.confidence})`);
 console.log(`knees -> 0:       ${kneeOk}/${kneeN}`);
 console.log(`standing -> 0:    ${standOk}/${standN}`);
 if (fails.length) console.log('\nfailures:\n  ' + fails.slice(0, 25).join('\n  '));

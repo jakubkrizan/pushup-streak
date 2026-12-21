@@ -28,10 +28,11 @@ const DEFAULTS = {
   minAmpFrac: 0.5,      // drop "reps" smaller than this fraction of the median rep
   minVisibility: 0.4,
   maxUprightRatio: 0.7,  // torso steeper than this (1 = standing straight, 0 = flat) is not a push-up position
-  minBodyLine: 150,     // degrees at the hip (shoulder-hip-ankle): a straight plank, not piked or sagging
+  minBodyLine: 135,     // degrees at the hip (shoulder-hip-ankle): a straight plank, not piked or sagging
   minKneeAngle: 145,    // degrees at the knee: legs straight. Knees on the floor (knee push-ups) give about 90
   minPlankShare: 0.25,  // share of the frames that must show the plank position, or nothing is counted
-  minTopAngle: 135,     // a rep has to start with the arms nearly straight
+  plankWindowSec: 0.5,  // plank flags are decided by the majority of the frames around
+  minTopAngle: 125,     // a rep has to start with the arms nearly straight
 };
 
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
@@ -106,7 +107,7 @@ function shoulderHeights(frames, minVis, plank) {
   const raw = frames.map((f) => {
     const p = f.i;
     if (!p) return null;
-    if (f.w && plank(f) !== true) return null;
+    if (f.w && plank(f) === false) return null;
     const ls = p[LM.LS], rs = p[LM.RS], lh = p[LM.LH], rh = p[LM.RH];
     if (Math.min(vis(ls), vis(rs)) < minVis) return null;
     const sy = (ls.y + rs.y) / 2, sx = (ls.x + rs.x) / 2;
@@ -200,6 +201,52 @@ export function detectReps(s, fps, { minRange, maxBottom, minGapSec, minAmpFrac,
   return { reps: merged, range, lo, hi, rejected: raw.length - merged.length };
 }
 
+// A single noisy frame (hidden arm, wobbling landmark) must not break a set: the plank flag of a frame is the
+// majority of the frames within +-sec around it.
+function windowPlank(frames, flags, sec) {
+  return flags.map((f, k) => {
+    if (f == null) return null;
+    let yes = 0, no = 0;
+    for (let j = k; j >= 0 && frames[k].t - frames[j].t <= sec; j--) { if (flags[j] === true) yes++; else if (flags[j] === false) no++; }
+    for (let j = k + 1; j < frames.length && frames[j].t - frames[k].t <= sec; j++) { if (flags[j] === true) yes++; else if (flags[j] === false) no++; }
+    return yes >= no;
+  });
+}
+
+// Like detectReps, but the up/down thresholds come from the signal around each moment (a few seconds), not from the whole clip.
+// Getting into position, or drifting, then does not hide the reps. A rep still needs a real up-down swing locally.
+export function detectRepsLocal(s, fps, { minRange, minGapSec, minAmpFrac, halfSec = 2.5 }) {
+  const half = Math.round(halfSec * fps);
+  const lo = [], hi = [];
+  for (let i = 0; i < s.length; i++) {
+    const a = [];
+    for (let k = Math.max(0, i - half); k <= Math.min(s.length - 1, i + half); k++) if (s[k] != null) a.push(s[k]);
+    if (a.length < fps) { lo.push(null); hi.push(null); continue; }
+    a.sort((x, y) => x - y);
+    lo.push(pct(a, 0.05)); hi.push(pct(a, 0.95));
+  }
+  let state = null, minV = 0, minI = 0, peak = -Infinity;
+  const raw = [];
+  for (let i = 0; i < s.length; i++) {
+    const v = s[i];
+    if (v == null) continue;
+    if (lo[i] == null || hi[i] - lo[i] < minRange) { state = null; continue; }
+    const r = hi[i] - lo[i], upT = lo[i] + 0.65 * r, dnT = lo[i] + 0.35 * r;
+    if (state === null) { if (v >= upT) { state = 'up'; peak = v; } else if (v <= dnT) { state = 'down'; minV = v; minI = i; peak = hi[i]; } }
+    else if (state === 'up') { peak = Math.max(peak, v); if (v <= dnT) { state = 'down'; minV = v; minI = i; } }
+    else { if (v < minV) { minV = v; minI = i; } if (v >= upT) { raw.push({ i: minI, valley: minV, amp: peak - minV, top: peak }); state = 'up'; peak = v; } }
+  }
+  const medAmp = median(raw.map((r) => r.amp));
+  const merged = [];
+  for (const r of raw.filter((r) => r.amp >= minAmpFrac * medAmp)) {
+    const prev = merged[merged.length - 1];
+    if (prev && (r.i - prev.i) / fps < minGapSec) { if (r.valley < prev.valley) merged[merged.length - 1] = r; }
+    else merged.push(r);
+  }
+  const spans = hi.map((h, i) => (h == null ? null : h - lo[i])).filter((x) => x != null);
+  return { reps: merged, range: median(spans), lo: Math.min(...merged.map((r) => r.valley), Infinity), hi: Math.max(...merged.map((r) => r.top), -Infinity) };
+}
+
 // Camera on the floor in front of the person: the legs are out of frame, so the plank test cannot run.
 // Then the body goes up and down toward the camera and we count how often the head and shoulders do that.
 // Needs a big, regular movement (a fifth of the frame or more); never rated "high".
@@ -224,7 +271,7 @@ export function countPushups(frames, options = {}) {
 
   // Only the push-up position counts: hands and feet down, one straight line from shoulders to ankles, legs straight
   // (knees up), whole body in view. Standing, kneeling, knee push-ups, sitting and getting into position are skipped.
-  const plankOf = frames.map((f) => (f.w ? plankPose(f, o) : null));
+  const plankOf = windowPlank(frames, frames.map((f) => (f.w ? plankPose(f, o) : null)), o.plankWindowSec);
   const plankIdx = new Map(frames.map((f, k) => [f, plankOf[k]]));
   const isPlank = (f) => plankIdx.get(f);
   const plankFrames = plankOf.filter((p) => p === true).length;
@@ -237,7 +284,7 @@ export function countPushups(frames, options = {}) {
     }
     return { ...empty, detectedFrames: detected, method: 'none', confidence: 'no-plank' };
   }
-  const elbowRaw = frames.map((f) => ((f.w || f.i) && (!f.w || isPlank(f) === true) ? elbowAngle(f, o.minVisibility) : null));
+  const elbowRaw = frames.map((f) => ((f.w || f.i) && (!f.w || isPlank(f) !== false) ? elbowAngle(f, o.minVisibility) : null));
   const elbow = smooth(toGrid(frames, elbowRaw, o.gridFps, o.maxGapSec), win);
   const eRes = detectReps(elbow, o.gridFps, {
     minRange: o.minElbowRange, maxBottom: o.maxBottomAngle, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac, minTop: o.minTopAngle,
@@ -249,15 +296,22 @@ export function countPushups(frames, options = {}) {
     minRange: o.minHeightRange, maxBottom: null, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac,
   });
 
-  let method, res, series;
-  if (eRes.reps.length > 0) { method = 'elbow-angle'; res = eRes; series = elbow; }
-  else if (hRes.reps.length > 0) { method = 'shoulder-height'; res = hRes; series = height; }
-  else return { ...empty, detectedFrames: detected, series: elbow, method: 'none', confidence: detected < frames.length * 0.3 ? 'no-person' : 'no-pushups' };
+  // The same shoulder signal, but with thresholds from the seconds around each rep. Getting into position or a slow drift
+  // does not hide the reps (this is what counts a set filmed at an angle where one arm is hidden and the elbow angle is poor).
+  const hLoc = detectRepsLocal(height, o.gridFps, { minRange: 0.12, minGapSec: o.minRepGapSec, minAmpFrac: o.minAmpFrac });
+  const E = eRes.reps.length, hG = hRes.reps.length, H = hLoc.reps.length;
+  const near = (a, b) => Math.abs(a - b) <= Math.max(1, Math.round(0.15 * Math.max(a, b)));
+  // a steady rhythm is what a set of push-ups looks like: the gaps between reps do not vary wildly
+  const gaps = hLoc.reps.slice(1).map((r, k) => r.i - hLoc.reps[k].i);
+  const gm = gaps.reduce((a, b) => a + b, 0) / (gaps.length || 1);
+  const cv = gaps.length ? Math.sqrt(gaps.reduce((a, g) => a + (g - gm) ** 2, 0) / gaps.length) / gm : 9;
 
-  // Confidence: both signals agree -> high. Otherwise one signal only -> medium.
-  const other = method === 'elbow-angle' ? hRes.reps.length : eRes.reps.length;
-  const agree = Math.abs(other - res.reps.length) <= Math.max(1, Math.round(0.15 * res.reps.length));
-  let confidence = agree ? 'high' : other === 0 ? 'medium' : 'low';
+  let method, res, series, other, confidence;
+  if (H >= 4 && cv <= 0.55 && H > E && !near(E, H)) { method = 'shoulder-height'; res = hLoc; series = height; other = E; confidence = cv <= 0.45 ? 'high' : 'medium'; }
+  else if (E > 0 && (near(E, hG) || near(E, H))) { method = 'elbow-angle'; res = eRes; series = elbow; other = near(E, hG) ? hG : H; confidence = 'high'; }
+  else if (E > 0) { method = 'elbow-angle'; res = eRes; series = elbow; other = hG; confidence = hG === 0 ? 'medium' : 'low'; }
+  else if (hG > 0) { method = 'shoulder-height'; res = hRes; series = height; other = 0; confidence = 'medium'; }
+  else return { ...empty, detectedFrames: detected, series: elbow, method: 'none', confidence: detected < frames.length * 0.3 ? 'no-person' : 'no-pushups' };
   if (detected < frames.length * 0.5) confidence = 'low';
 
   return {

@@ -118,7 +118,8 @@ To try the Cloudflare version locally: copy `.dev.vars.example` to `.dev.vars`, 
 1. In the browser, MediaPipe Pose finds 33 body points per frame in 3D.
 2. `public/counter.js` computes the 3D elbow angle (shoulder-elbow-wrist), which doesn't change with camera angle. Frames where the body is upright, or the torso can't be seen, are ignored.
 3. A rep is a drop below the bottom threshold and a return to the top. Thresholds adapt to each video.
-4. If the elbows are hidden, it falls back to how far the shoulders drop. The result shows a confidence (high, medium or low) and a graph of the detected reps.
+4. Speed: the video is read at 10 frames a second, each frame is handed to the network at up to 1280 px while the next one is already being fetched (about 3 times faster than real time on a laptop). Below about 960 px accuracy dropped in tests, and 7 frames a second lost small reps, so 10 is the floor.
+5. Feet-up and body-hidden clips: the plank check looks at a half-second window instead of single frames, and a second detector follows the shoulder height with a local threshold. It is used only when its reps are regular and it finds clearly more than the elbow detector. If the elbows are hidden, it falls back to how far the shoulders drop. The result shows a confidence (high, medium or low) and a graph of the detected reps.
 
 The counting runs on the user's device, so a determined friend could fake a count. This is built for trust-based friend groups.
 
@@ -135,12 +136,14 @@ BASE=http://localhost:8787 node test/api.test.mjs     # accounts, invites, frien
 
 A ready-made GitHub Actions workflow is in `ci-pending/` (GitHub needs extra permission to add it: copy it to `.github/workflows/test.yml`). The API test works against either backend (Node `npm start` on port 3000, or `npm run dev:cloudflare` on port 8787).
 
-### Results on real videos (3 free clips, so treat as a sanity check, not a benchmark)
+### Results on real videos (a few free clips, so treat as a sanity check, not a benchmark)
 
 | Clip | True reps | Counted | Confidence |
 |---|---|---|---|
 | Kettlebell crush-grip push-up, single side-view take (Wikimedia Commons, CC BY-SA 4.0) | 5 | **5** | high |
 | Navy SEAL push-up tutorial, 6 camera angles with cuts and a talking head (Commons, public domain) | about 8 to 9 (my count by eye) | 7 | high (misleading) |
+| Own phone clip, feet raised on a bench, side-ish view | 20 | **20** | high |
+| Own phone clip, front view | 10 | **10** | medium |
 | Army hand-release push-up test, wide shot with 3 people and close-ups (Commons, public domain) | about 6 (by eye) | 12 | low |
 
 What this shows: a single, clean, whole-body take counts correctly. Edited videos with cuts, close-ups that crop the body, several people in frame, or unusual variations (hand-release) do not. The app marks those as low confidence, and the pose model can also invent a skeleton in logos or graphics (one phantom rep in the Navy clip). Film your set in one take with your whole body in view.

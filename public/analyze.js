@@ -78,21 +78,30 @@ export function loadVideo(src) {
 
 // opts: { fps, maxSeconds, onProgress(info), signal }
 export async function analyzeVideo(video, opts = {}) {
-  const fps = opts.fps || 15;
+  const fps = opts.fps || 10; // 10 a second is as accurate as 15 in the tests and a third faster
   const maxSeconds = opts.maxSeconds || 180;
   const lm = await loadModel();
   const dur = Math.min(video.duration, maxSeconds);
   if (!isFinite(dur) || dur < 1) throw new Error('Video is too short or unreadable.');
   const total = Math.floor(dur * fps);
   const frames = [];
+  // Each frame is copied to a small canvas (the network shrinks it anyway), so the video can already be
+  // seeking to the next frame while the network works on this one.
+  const sc = Math.min(1, 1280 / Math.max(video.videoWidth || 1280, video.videoHeight || 1280));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(2, Math.round((video.videoWidth || 640) * sc)); cv.height = Math.max(2, Math.round((video.videoHeight || 640) * sc));
+  const cx = cv.getContext('2d', { willReadFrequently: false });
+  let pending = seek(video, 0);
   for (let k = 0; k < total; k++) {
     if (opts.signal?.aborted) throw new Error('cancelled');
     const t = k / fps;
-    await seek(video, t);
+    await pending;
+    cx.drawImage(video, 0, 0, cv.width, cv.height);
+    if (k + 1 < total) pending = seek(video, (k + 1) / fps);
     // MediaPipe needs strictly increasing timestamps for the lifetime of the shared model,
     // so keep counting up across videos instead of restarting at 0.
     lastTs = Math.max(lastTs + 1, lastTs + Math.round(1000 / fps));
-    const r = lm.detectForVideo(video, lastTs);
+    const r = lm.detectForVideo(cv, lastTs);
     const has = r.landmarks && r.landmarks.length > 0;
     frames.push({
       t,

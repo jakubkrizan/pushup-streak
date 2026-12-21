@@ -210,6 +210,40 @@ async function refresh(first) {
   renderToday(); renderQuests(); renderReview(); renderAch(); renderGroups(); renderCrew(); renderBoard(); renderFeed(); renderShop(); renderTitles();
 }
 
+// A pick list in the style of the app instead of the browser's own one. options = [[value, label], ...]; read .value, listen for 'change'.
+function dd(options, init, mode) {
+  let value = init !== undefined ? init : options[0]?.[0];
+  const label = h('span', { class: 'ddv' });
+  const btn = h('button', { type: 'button', class: 'dd', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' }, label, ic('expand_more', 'sm'));
+  const root = h('div', { class: 'ddwrap' + (mode === 'inline' ? ' inline' : '') }, btn);
+  const paint = () => { label.textContent = (options.find((o) => o[0] === value) || [])[1] || 'Choose'; };
+  let menu = null;
+  const close = () => {
+    if (!menu) return;
+    menu.remove(); menu = null; btn.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', close);
+  };
+  const outside = (e) => { if (menu && !menu.contains(e.target) && !btn.contains(e.target)) close(); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); btn.focus(); } };
+  btn.onclick = () => {
+    if (menu) return close();
+    menu = h('div', { class: 'ddmenu', role: 'listbox' }, ...options.map(([v, t]) => h('button', { type: 'button', class: 'ddopt' + (v === value ? ' on' : ''), role: 'option', 'aria-selected': String(v === value),
+      onclick: () => { value = v; paint(); close(); root.dispatchEvent(new Event('change')); } }, h('span', {}, t), v === value ? ic('check', 'sm') : null)));
+    document.body.append(menu);
+    const r = btn.getBoundingClientRect(), mh = Math.min(menu.scrollHeight, 280), room = window.innerHeight - r.bottom - 12;
+    menu.style.width = Math.max(r.width, 180) + 'px';
+    menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - Math.max(r.width, 180) - 8)) + 'px';
+    if (room >= mh || room >= r.top) { menu.style.top = r.bottom + 6 + 'px'; menu.style.maxHeight = Math.max(120, room) + 'px'; }
+    else { menu.style.bottom = window.innerHeight - r.top + 6 + 'px'; menu.style.maxHeight = Math.max(120, r.top - 12) + 'px'; }
+    btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', onKey, true); window.addEventListener('resize', close);
+    menu.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  Object.defineProperty(root, 'value', { get: () => value });
+  paint();
+  return root;
+}
+
 function renderShell() {
   app.replaceChildren(
     h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
@@ -380,7 +414,7 @@ function renderGroups() {
     catch (e) { toast(e.message, 'error'); }
   };
   const pick = (title, note, names, action) => {
-    const sel = h('select', { class: 'sel' }, ...names.map((n) => h('option', { value: n }, n)));
+    const sel = dd(names.map((n) => [n, n]));
     const veil = h('div', { class: 'veil', onclick: (e) => e.target === veil && veil.remove() });
     const go = h('button', { onclick: async () => { go.disabled = true; try { await action(sel.value); veil.remove(); await refresh(); } catch (e) { toast(e.message, 'error'); go.disabled = false; } } }, 'Confirm');
     veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', onclick: () => veil.remove() }, ic('close', 'sm')), h('h3', {}, title), h('p', { class: 'mute' }, note), sel, h('div', { class: 'row', style: 'margin-top:14px' }, go)));
@@ -455,7 +489,7 @@ function reviewCard(v) {
     catch (e) { toast(e.message, 'error'); }
   }
   function showReject() {
-    const pick = h('select', { class: 'sel' }, ...Object.entries(state.reviewReasons).filter(([k]) => (k !== 'dare' || (v.dares || []).length) && (k !== 'quest' || v.quest)).map(([k, t]) => h('option', { value: k }, t)));
+    const pick = dd(Object.entries(state.reviewReasons).filter(([k]) => (k !== 'dare' || (v.dares || []).length) && (k !== 'quest' || v.quest)).map(([k, t]) => [k, t]));
     const note = h('input', { type: 'text', maxlength: 140, placeholder: 'Optional note for your friend', style: 'margin:8px 0' });
     actions.replaceChildren(h('div', { style: 'width:100%' }, h('label', {}, 'Why does it not count?'), pick, note,
       h('div', { class: 'row' }, h('button', { onclick: () => send('reject', { reason: pick.value, note: note.value }) }, 'Send it back'), h('button', { class: 'ghost', onclick: () => actions.replaceChildren(approve, reject) }, 'Cancel'))));
@@ -520,7 +554,7 @@ function renderTitles() {
   if (!t.owned.length) return box.replaceChildren(head, h('p', { class: 'mute' }, 'No titles yet. Chests and achievements give them. Every title has a power you can use once a day.'));
   const cur = t.equipped, info = t.catalog[cur] || {};
   const friends = state.crew.filter((c) => c.name !== state.me && !c.doneToday && !c.restedToday);
-  const sel = h('select', { class: 'sel', style: 'margin:0 8px 0 0' }, ...friends.map((f) => h('option', { value: f.name }, f.name)));
+  const sel = dd(friends.map((f) => [f.name, f.name]), undefined, 'inline');
   const used = !!t.usedToday;
   const needFriend = info.kind === 'dare' && !friends.length;
   const use = h('button', { disabled: used || needFriend, onclick: async () => {
@@ -567,6 +601,19 @@ function drawWheel(canvas, prizes) {
   c.beginPath(); c.arc(R, R, R - 8, 0, 7); c.lineWidth = 8; c.strokeStyle = '#2b2b2b'; c.stroke();
 }
 
+// every title, what it does and where it comes from
+function openTitleList() {
+  const t = state.titles || { owned: [], catalog: {} }, names = Object.keys(t.catalog);
+  const veil = h('div', { class: 'veil', style: 'z-index:30', onclick: (e) => e.target === veil && veil.remove() });
+  const row = (n) => h('div', { class: 'trow' }, h('div', {}, h('div', { class: 'nm' }, n), h('div', { class: 'sub' }, t.catalog[n].text)), h('span', { class: 'tag' + (t.owned.includes(n) ? ' on' : '') }, t.owned.includes(n) ? 'Yours' : 'Not yet'));
+  const wheel = names.filter((n) => !t.catalog[n].ach), ach = names.filter((n) => t.catalog[n].ach);
+  veil.append(h('div', { class: 'vault' }, h('button', { class: 'ghost icon x', title: 'Close', 'aria-label': 'Close', onclick: () => veil.remove() }, ic('close', 'sm')),
+    h('h3', {}, 'All titles'), h('p', { class: 'mute', style: 'margin:6px 0 12px' }, `${t.owned.length} of ${names.length} collected. A title slice on the wheel gives one you do not own yet, picked evenly. Wear one and use its power once a day.`),
+    h('h4', { class: 'tgroup' }, `From chests (${wheel.length})`), ...wheel.map(row),
+    h('h4', { class: 'tgroup' }, `From achievements (${ach.length})`), ...ach.map(row)));
+  document.body.append(veil);
+}
+
 async function openVault() {
   await document.fonts.load("400 52px 'Material Symbols Rounded'").catch(() => {});
   await document.fonts.load("600 54px 'IBM Plex Sans'").catch(() => {});
@@ -608,7 +655,7 @@ async function openVault() {
     h('button', { class: 'ghost icon x', onclick: close, title: 'Close' }, ic('close', 'sm')),
     h('h3', {}, 'Your vault'), h('div', { class: 'mute' }, 'One key per finished day. Every chest is a spin.'),
     h('div', { class: 'wheel-wrap' }, canvas, h('div', { class: 'wheel-hub' }, ic('inventory_2', 'lg'))),
-    h('div', { class: 'odds' }, ...prizes.map((p) => h('span', {}, `${p.label} ${p.weight}%`))),
+    h('div', { class: 'odds' }, ...prizes.map((p) => (p.kind === 'title' ? h('button', { class: 'oddbtn', title: 'See every title', onclick: openTitleList }, `${p.label} ${p.weight}%`, ic('list', 'sm')) : h('span', {}, `${p.label} ${p.weight}%`)))),
     win, h('div', { style: 'margin:12px 0' }, stats), spin,
     h('div', { class: 'craft' }, h('div', {}, h('b', {}, 'Rest pass'), h('div', { class: 'mute' }, 'Rare on the wheel. For a sick day. Holds up to ' + w.maxPasses + '. You can also buy a day off in the shop.')))));
   document.body.append(veil);
@@ -741,7 +788,7 @@ function reportBox(v) {
   };
   const fixBtn = v.recount_from == null && v.count > 1 ? h('button', { class: 'plain', onclick: fix }, ic('edit', 'sm'), 'Fix the count') : null;
   const open = () => {
-    const pick = h('select', { class: 'sel' }, ...Object.entries(state.reviewReasons).filter(([k]) => k !== 'expired' && (k !== 'dare' || (v.dares || []).length) && (k !== 'quest' || v.quest)).map(([k, t]) => h('option', { value: k }, t)));
+    const pick = dd(Object.entries(state.reviewReasons).filter(([k]) => k !== 'expired' && (k !== 'dare' || (v.dares || []).length) && (k !== 'quest' || v.quest)).map(([k, t]) => [k, t]));
     const note = h('textarea', { rows: 3, maxlength: 280, placeholder: 'What exactly did you see, and where in the video? A real reason is required.', style: 'margin:8px 0;width:100%' });
     const watched = h('input', { type: 'checkbox', style: 'width:auto;margin:0 8px 0 0' });
     const go = h('button', { onclick: async () => {
