@@ -99,7 +99,7 @@ header.top { display: flex; justify-content: space-between; align-items: center;
 .pick button { width: 100%; min-height: 50px; font-size: 15px; white-space: nowrap; gap: 6px; padding: 10px; }
 .stage { position: relative; margin-top: 12px; background: #000; border-radius: 8px; overflow: hidden; max-height: 60vh; display: flex; justify-content: center; }
 .stage video, .stage canvas { max-width: 100%; max-height: 60vh; display: block; }
-.stage canvas { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+.stage canvas { margin: auto; pointer-events: none; }
 .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 12px; }
 .bar > div { height: 100%; background: var(--cyan); width: 0; transition: width .1s; }
 .big { font-size: 56px; font-weight: 600; line-height: 1; }

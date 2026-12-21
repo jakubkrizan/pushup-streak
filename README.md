@@ -113,6 +113,10 @@ The first account becomes the owner. Data lives in `data/` (SQLite plus the vide
 
 To try the Cloudflare version locally: copy `.dev.vars.example` to `.dev.vars`, then `npm install` and `npm run dev:cloudflare`.
 
+## Weekly winner
+
+Weeks run Monday to Sunday. The member of a group (2 or more people) with the most approved push-ups in the week that just ended wears the crown for the new week: once, they can dare anyone in that group for free (5, 10 or 25 extra push-ups, or any video dare). `/api/crown`, tested in `test/crown.api.test.mjs`.
+
 ## How it counts
 
 1. In the browser, MediaPipe Pose finds 33 body points per frame in 3D.

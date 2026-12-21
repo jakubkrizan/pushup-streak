@@ -58,7 +58,7 @@ const api = async (path, opts = {}) => {
   return body;
 };
 const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const localDay = (plus = 0) => { const d = new Date(); d.setDate(d.getDate() + plus); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const inviteToken = new URLSearchParams(location.search).get('invite');
 const clearInvite = () => history.replaceState(null, '', location.pathname);
 function toast(msg, icon = 'info') { const t = h('div', { class: 'toast' }, ic(icon), h('span', {}, msg)); document.body.append(t); setTimeout(() => t.remove(), 4200); }
@@ -207,7 +207,7 @@ async function boot() {
 async function refresh(first) {
   state = await api('/api/state?today=' + localDay());
   if (first) renderShell();
-  renderToday(); renderQuests(); renderReview(); renderAch(); renderGroups(); renderCrew(); renderBoard(); renderFeed(); renderShop(); renderTitles();
+  renderToday(); renderQuests(); renderReview(); renderAch(); renderCrown(); renderGroups(); renderCrew(); renderBoard(); renderFeed(); renderShop(); renderTitles();
 }
 
 // A pick list in the style of the app instead of the browser's own one. options = [[value, label], ...]; read .value, listen for 'change'.
@@ -256,7 +256,7 @@ function renderShell() {
         h('section', { 'data-view': 'quests' }, h('div', { id: 'quests' })),
         h('section', { 'data-view': 'friends' },
           h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Friends'), h('button', { class: 'ghost', onclick: makeInvite }, ic('person_add', 'sm'), 'Invite')),
-          h('div', { id: 'groups' }), h('div', { id: 'invite' }), h('div', { id: 'board' }), h('h3', { style: 'margin:22px 0 4px' }, 'Everyone'), h('div', { id: 'crew', class: 'list' })),
+          h('div', { id: 'crown' }), h('div', { id: 'groups' }), h('div', { id: 'invite' }), h('div', { id: 'board' }), h('h3', { style: 'margin:22px 0 4px' }, 'Everyone'), h('div', { id: 'crew', class: 'list' })),
         h('section', { 'data-view': 'shop' }, h('div', { id: 'titles' }), h('h2', {}, 'Gem shop'), h('div', { id: 'shopgroups' }), h('div', { id: 'shop' })),
         h('section', { 'data-view': 'ach' }, h('h2', {}, 'Achievements'), h('div', { id: 'ach', class: 'list' }), h('div', { id: 'achmore' })),
         h('section', { 'data-view': 'feed' }, h('h2', {}, 'Feed'), h('div', { id: 'feed' })))));
@@ -663,6 +663,36 @@ async function openVault() {
   paint();
 }
 
+// ---------- the weekly winner: Monday to Sunday, the one with most push-ups in a group may dare anyone in it, for free ----------
+function renderCrown() {
+  const box = document.getElementById('crown');
+  const list = state.crowns || [];
+  if (!box) return;
+  box.replaceChildren(...list.map((k) => {
+    const days = k.endsIn <= 1 ? 'today' : `in ${k.endsIn} days`;
+    const head = h('div', { class: 'row', style: 'gap:10px;align-items:flex-start' }, ic('emoji_events'), h('div', {},
+      h('div', { class: 'nm' }, k.mine ? `You won last week in ${k.crewName}` : `${k.winner} won last week in ${k.crewName}`),
+      h('div', { class: 'sub' }, `${k.pushups} push-ups. ${k.used ? `The winner's free dare went to ${k.used}.` : k.mine ? `Dare anyone in the group for free. The crown runs out ${days}.` : `${k.winner} can dare anyone in this group for free until ${days === 'today' ? 'tonight' : 'the week ends'}.`}`)));
+    const card = h('div', { class: 'card', style: 'margin-top:14px' }, head);
+    if (k.mine && !k.used) {
+      const crew = (state.crews || []).find((c) => c.id === k.crew);
+      const who = dd((crew?.members || []).filter((n) => n !== state.me).map((n) => [n, n]));
+      const what = dd([...(state.crownDares?.extras || [5, 10, 25]).map((n) => ['x' + n, `${n} extra push-ups`]), ...(state.shop?.challenges || []).map((c) => ['c' + c.id, c.text])]);
+      const when = dd([['0', 'Today'], ['1', 'Tomorrow']]);
+      const go = h('button', { onclick: async () => {
+        go.disabled = true;
+        try {
+          const v = what.value;
+          const body = { crew: k.crew, to: who.value, day: localDay(Number(when.value)), ...(v[0] === 'x' ? { kind: 'extra', n: Number(v.slice(1)) } : { kind: 'challenge', id: v.slice(1) }) };
+          const r = await post('/api/crown', body); toast(r.said, 'emoji_events'); await refresh();
+        } catch (e) { toast(e.message, 'error'); go.disabled = false; }
+      } }, ic('emoji_events', 'sm'), 'Dare for free');
+      card.append(h('label', { style: 'margin-top:12px' }, 'Who'), who, h('label', { style: 'margin-top:10px' }, 'The dare'), what, h('label', { style: 'margin-top:10px' }, 'When'), when, h('div', { class: 'row', style: 'margin-top:14px' }, go));
+    }
+    return card;
+  }));
+}
+
 // ---------- crew + feed ----------
 function renderCrew() {
   document.getElementById('crew').replaceChildren(...state.crew.filter(inGroup).map((c) => h('div', {},
@@ -840,22 +870,30 @@ async function start(file) {
   try {
     await loadModel((t) => (status.textContent = t));
     const video = await loadVideo(url);
-    const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, video, canvas);
+    const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, canvas); // the picture and the skeleton are drawn together, so they always match
+    video.style.display = 'none';
     video.muted = true; video.controls = false;
     const live = h('div', { class: 'big' }, '0');
     work.replaceChildren(stage, bar, h('div', { class: 'result' }, live, h('div', { class: 'mute' }, 'push-ups so far')), status);
     const ctx = canvas.getContext('2d'); const draw = new DrawingUtils(ctx);
     video.pause();
     status.textContent = 'Watching your video...';
-    const out = await analyzeVideo(video, {
-      onProgress: ({ k, total, frame, live: n }) => {
+    const onProgress = ({ k, total, frame, live: n, image }) => {
         fill.style.width = ((k + 1) / total) * 100 + '%';
-        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#22d3ee', lineWidth: 4 }); draw.drawLandmarks(frame.i, { color: '#fff', radius: 3 }); }
+        if (canvas.width !== image.width) { canvas.width = image.width; canvas.height = image.height; }
+        ctx.drawImage(image, 0, 0);
+        if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#22d3ee', lineWidth: Math.max(2, image.width / 200) }); draw.drawLandmarks(frame.i, { color: '#fff', radius: Math.max(2, image.width / 330) }); }
         if (n !== undefined) live.textContent = n;
-      },
-    });
+    };
+    let out = await analyzeVideo(video, { onProgress });
+    // Just short of what today needs (or of the quest)? Look again, slower and closer, before saying so.
+    const me = state.crew.find((c) => c.name === state.me);
+    const need = Math.max(activeQuest?.reps || 0, me && !me.doneToday ? Math.max(0, (me.todayTarget || 0) - (me.todayCount || 0)) : 0);
+    if (need && out.result.count > 0 && out.result.count < need && out.result.count >= need - 2 && out.duration <= 120) {
+      status.textContent = 'Close to the target, checking it again more closely...';
+      const again = await analyzeVideo(video, { fps: 20, onProgress });
+      if (again.result.count > out.result.count && again.result.confidence !== 'low') out = again;
+    }
     analysis = { file, ...out };
     showResult(work, url, out, file);
   } catch (e) {

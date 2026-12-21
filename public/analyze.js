@@ -109,8 +109,8 @@ export async function analyzeVideo(video, opts = {}) {
       w: has && r.worldLandmarks?.length ? r.worldLandmarks[0] : null,
     });
     if (opts.onProgress && (k % 2 === 0 || k === total - 1)) {
-      const live = k > 20 && k % 6 === 0 ? countPushups(frames).count : undefined;
-      opts.onProgress({ k, total, frame: frames[k], live });
+      const live = k > 20 && k % 30 === 0 ? countPushups(frames).count : undefined;
+      opts.onProgress({ k, total, frame: frames[k], live, image: cv });
     }
   }
   return { frames, result: countPushups(frames), duration: dur };
