@@ -67,7 +67,7 @@ ok((await call(D, 'POST', `/api/crews/${g.body.id}/leave`)).status === 404, 'can
 // ---------- quests ----------
 st = await state(A);
 const quests = st.quests.today;
-ok(quests.length === 3 && quests.map((q) => q.tier).join() === '1,2,3', 'three quests a day, easy to hard');
+ok(quests.length === 5 && quests.map((q) => q.tier).join() === '1,2,3,4,5', 'five quests a day, easy to brutal');
 ok(JSON.stringify((await state(B)).quests.today.map((q) => q.id)) === JSON.stringify(quests.map((q) => q.id)), 'everybody gets the same quests');
 const q = quests[0];
 ok((await up(A, q.reps - 1, q.id)).status === 400, 'a quest video needs enough reps');

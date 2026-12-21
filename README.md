@@ -21,8 +21,9 @@ Every push to your GitHub repo redeploys the app automatically.
 ## Rewards: keys, chests, gems and rest passes
 
 - **One key per finished day.** Hit the day's target and a key lands in your vault. Keys are kept even if you delete the video later.
-- **Chests are a roulette.** **1 key** opens a chest and spins the wheel. Each slice is as big as its real chance: 2 gems 40%, 5 gems 25%, 1 key back 15%, **rest pass 10%**, 15 gems 8%, 3 keys 5%, a title 7%. The server rolls the result, the browser only animates it.
-- **Gems** pile up in the vault. **12 gems craft a rest pass**, so you are never stuck on luck alone.
+- **Chests are a roulette.** **1 key** opens a chest and spins the wheel. Each slice is as big as its real chance: 2 gems 37%, 5 gems 22%, 1 key back 14%, **rest pass 4%**, 15 gems 8%, 3 keys 5%, a title 10%. The server rolls the result, the browser only animates it.
+- **Gems** pile up for the shop. The sure way to skip a day is the shop's **day off**; the wheel's rest pass is rare.
+- **Titles have powers.** Win titles from chests (13 of them) or achievements (5 more), wear one, and use its power once a day: an easier day (-20% to -50% target), a harder day that pays double or triple quest gems and bonus keys, quests that pay 50-150% more gems, a free key or free gems, or a free dare of 5-30 extra push-ups for a friend.
 - **Rest pass = sick day.** Use one on a day you cannot train: the streak survives, but the target does not go up and no key is paid. You can hold 3 passes.
 - Rewards are on the Cloudflare version (`worker/`). The tiny self-hosted `server.js` has the streak and friends but not the vault.
 
@@ -38,7 +39,7 @@ Every push to your GitHub repo redeploys the app automatically.
 
 ## Daily quests
 
-Every day there are three quests, the same for everyone: one easy, one medium, one hard push-up style (wide grip, slow reps, diamond, feet up, archer...) with a rep target. Pick one, film it, post it as a quest video. A friend checks that it was done in that style and the gems are paid when they accept it (6 / 12 / 22 gems). You can do them as many times as you like, up to 12 paid quests a day. A quest needs a friend to check it, so it is switched off until you have one. Quest videos also count towards the day's streak. Quests are picked from the date, so they cost no storage.
+Every day there are five quests, the same for everyone, from easy to brutal: push-up styles (wide grip, slow reps, diamond, feet up, archer...) with a rep target. Pick one, film it, post it as a quest video. A friend checks that it was done in that style and the gems are paid when they accept it (10, 25 and 50 gems for the first three; **2 keys** and **5 keys** for the two hardest, each paid once a day). You can do them as many times as you like, up to 12 paid quests a day. A quest needs a friend to check it, so it is switched off until you have one. Quest videos also count towards the day's streak. Quests are picked from the date, so they cost no storage.
 
 ## Groups
 

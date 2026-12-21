@@ -33,7 +33,7 @@ ok(s.streak === 0, 'finishing short of the dared target breaks the streak');
 
 // roulette: shares of the wheel equal the real odds
 ok(TOTAL_WEIGHT === 100, 'weights add up to 100');
-ok(PRIZES.find((p) => p.id === 'pass').weight === 10, 'rest pass is 10%');
+ok(PRIZES.find((p) => p.id === 'pass').weight === 4, 'rest pass is a rare 4%');
 ok(rollPrize(0).id === 'gems-s' && rollPrize(0.999999).id === 'title', 'edges of the wheel');
 const N = 200000, tally = {};
 let seed = 12345; const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
@@ -42,12 +42,12 @@ for (const p of PRIZES) ok(Math.abs(tally[p.id] / N - p.weight / 100) < 0.01, `$
 
 // one key opens a chest
 ok(CHEST_COST === 1, 'a chest costs 1 key');
-// daily quests: same for everyone, new every day, easy/medium/hard
+// daily quests: same for everyone, new every day, five tiers
 const q1 = questsFor('2026-12-20'), q2 = questsFor('2026-12-20'), q3 = questsFor('2026-12-21');
 ok(JSON.stringify(q1) === JSON.stringify(q2), 'quests are the same for everybody on a day');
 let differ = 0; for (let d = 1; d <= 30; d++) if (questsFor('2026-12-' + String(d).padStart(2, '0')).map((x) => x.type).join() !== q1.map((x) => x.type).join()) differ++;
 ok(differ >= 20, 'quests change from day to day');
-ok(q1.length === 3 && q1.every((q, i) => q.tier === i + 1 && q.reps >= QUEST_TIERS[i].reps[0] && q.reps <= QUEST_TIERS[i].reps[1] && q.gems === QUEST_TIERS[i].gems), 'one quest per tier, reps and gems in range');
+ok(q1.length === 5 && q1.every((q, i) => q.tier === i + 1 && q.reps >= QUEST_TIERS[i].reps[0] && q.reps <= QUEST_TIERS[i].reps[1] && q.gems === (QUEST_TIERS[i].gems || 0) && q.keys === (QUEST_TIERS[i].keys || 0)), 'one quest per tier, reps and gems in range');
 ok(q1.every((q) => q.id.startsWith('2026-12-20:')) && q3[0].id.startsWith('2026-12-21:'), 'quest ids carry the day');
 // achievements
 ok(new Set(ACHIEVEMENTS.map((a) => a.id)).size === ACHIEVEMENTS.length, 'achievement ids are unique');
