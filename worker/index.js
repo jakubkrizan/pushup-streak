@@ -652,7 +652,7 @@ export default {
         }
         await enforceStorage(env);
         if (!canStore(await usedBytes(db), len, limitBytes(env))) return fail(507, 'Storage is full right now. Older videos are scheduled for deletion; try again after they are removed, or ask the owner to raise the limit.');
-        const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' }[mime] || '.bin';
+        const ext = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'video/x-m4v': '.m4v', 'video/3gpp': '.3gp', 'video/3gpp2': '.3g2', 'video/x-matroska': '.mkv', 'video/x-msvideo': '.avi', 'video/mpeg': '.mpg', 'video/mp2t': '.ts' }[mime] || '.bin';
         const key = randomHex(12) + (multi ? `~${parts}` : '') + ext;
         let bytes = null;
         const partKeys = multi ? [...Array(parts).keys()].map((i) => `up:${user.id}:${upload}:${i}`) : [];

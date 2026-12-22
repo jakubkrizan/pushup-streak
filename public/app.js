@@ -841,12 +841,23 @@ function reportBox(v) {
 }
 
 // ---------- uploader + analysis ----------
+// iPhones, Android phones and cameras make many kinds of video file, and some (a .MOV from the Files app, a
+// .3gp from an old phone) arrive with an empty type. So the file NAME counts as well as the type.
+const VIDEO_EXT = /\.(mp4|m4v|mov|qt|3gp|3gpp|3g2|webm|mkv|avi|mpe?g|mts|m2ts|ts|hevc|h265)$/i;
+const VIDEO_ACCEPT = 'video/*,.mov,.mp4,.m4v,.qt,.3gp,.3g2,.webm,.mkv,.avi,.mpg,.mpeg,.hevc';
+const isVideoFile = (f) => /^video\//i.test(f.type || '') || (!/^image\//i.test(f.type || '') && VIDEO_EXT.test(f.name || ''));
+const isPhotoFile = (f) => /^image\//i.test(f.type || '') || /\.(heic|heif|jpe?g|png|gif|webp|dng)$/i.test(f.name || '');
+// the mime to upload with, guessed from the name when the phone left the type empty
+const MIME_BY_EXT = { mov: 'video/quicktime', qt: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo', '3gp': 'video/3gpp', '3gpp': 'video/3gpp', '3g2': 'video/3gpp2', mpg: 'video/mpeg', mpeg: 'video/mpeg', hevc: 'video/quicktime', h265: 'video/quicktime', mts: 'video/mp2t', m2ts: 'video/mp2t', ts: 'video/mp2t' };
+const guessMime = (f) => (/^video\//i.test(f.type || '') ? f.type : MIME_BY_EXT[((f.name || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase()] || 'video/mp4');
+// formats that many browsers and PCs cannot play: worth converting to a small MP4 before sending
+const needsConvert = (f) => (!!f.type && !/^video\/(mp4|webm)$/i.test(f.type)) || /\.(mov|qt|hevc|h265|3gp|3gpp|3g2|mkv|avi|mpe?g|m4v)$/i.test(f.name || '');
 function renderUploader() {
   const box = document.getElementById('uploader');
-  const gallery = h('input', { type: 'file', accept: 'video/*', style: 'display:none' });
-  const camera = h('input', { type: 'file', accept: 'video/*', capture: 'environment', style: 'display:none' }); // opens the phone camera
+  const gallery = h('input', { type: 'file', accept: VIDEO_ACCEPT, style: 'display:none' });
+  const camera = h('input', { type: 'file', accept: VIDEO_ACCEPT, capture: 'environment', style: 'display:none' }); // opens the phone camera
   const drop = h('div', { class: 'drop', onclick: () => gallery.click() }, ic('video_call', 'xl'),
-    h('div', {}, 'Choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:4px' }, 'MP4, MOV or WebM. Whole body in frame, from the side works best. Your copy stays on this device; the cloud copy is deleted after a friend has reviewed it.')));
+    h('div', {}, 'Choose a push-up video, or drop it here', h('div', { class: 'mute', style: 'margin-top:4px' }, 'MP4, MOV (iPhone), M4V, 3GP, WebM or MKV. Whole body in frame, from the side works best. Your copy stays on this device; the cloud copy is deleted after a friend has reviewed it.')));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) start(e.dataTransfer.files[0]); });
@@ -861,7 +872,8 @@ function renderUploader() {
 
 async function start(file) {
   const work = document.getElementById('work');
-  if (!file.type.startsWith('video/')) return toast('Please choose a video file.', 'error');
+  if (isPhotoFile(file) && !isVideoFile(file)) return toast('That is a photo, not a video. A Live Photo is a photo too. Record a normal video (Video mode in the camera) and pick that.', 'error');
+  if (!isVideoFile(file)) return toast('Please choose a video file (MP4, MOV, M4V, 3GP, WebM or MKV).', 'error');
   if (file.size > 600 * 1024 * 1024) return toast('Video is over 600 MB. Please trim it first.', 'error');
   analysis = null;
   const letGo = await keepAwake();
@@ -964,7 +976,7 @@ function showResult(work, url, { result, duration }, file) {
   if (r.count > 0) setCount(count);
   // Start shrinking at once (a video over 8 MB, or an iPhone .mov): by the time you press Post it is mostly done.
   let prep = null, prepP = 0;
-  if (r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || /quicktime/i.test(file.type || '') || /\.(mov|hevc)$/i.test(file.name || ''))) {
+  if (r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || needsConvert(file))) {
     prep = Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => (prepP = p) }), new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(60, duration * 2) * 1000))]).catch((e) => { console.warn('fast shrink failed, using the slow way', e); return null; });
   }
   postBtn.onclick = async () => {
@@ -978,7 +990,7 @@ function showResult(work, url, { result, duration }, file) {
       // iPhone videos (.mov, usually HEVC) do not play on many Android phones and PCs, and big ones cost storage:
       // try to convert them to a small MP4 here. Converting is fragile on iPhones (it needs the screen on and the
       // tab open), so if it fails, send the original as long as the server can take it.
-      const isMov = /quicktime/i.test(file.type || '') || /\.(mov|hevc)$/i.test(file.name || '');
+      const isMov = needsConvert(file);
       // The shrinking started the moment the count was shown, while you were reading it. Wait for what is left.
       if (prep) {
         postBtn.textContent = `Making it smaller... ${Math.round(prepP * 100)}%`;
@@ -1000,7 +1012,7 @@ function showResult(work, url, { result, duration }, file) {
       }
       if (payload.size > maxUpload) throw new Error(`This video is over ${Math.floor(maxUpload / 1048576)} MB. Use a shorter clip (under about 1 minute).`);
       postBtn.textContent = 'Uploading...';
-      const type = /^video\//.test(payload.type || '') ? payload.type : isMov ? 'video/quicktime' : 'video/mp4';
+      const type = /^video\//.test(payload.type || '') ? payload.type : guessMime(file);
       const q = new URLSearchParams({ day: localDay(), count, duration: duration.toFixed(1), method: r.method, confidence: r.confidence });
       if (questOn()) q.set('quest', questOn().id);
       const up0 = performance.now();

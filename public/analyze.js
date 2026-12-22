@@ -84,7 +84,7 @@ export function loadVideo(src) {
     v.onloadeddata = () => resolve(v);
     v.oncanplay = () => resolve(v); // Safari may skip loadeddata until it has enough to play
     setTimeout(() => reject(new Error('This video took too long to open. Try a shorter clip or an MP4.')), 30000);
-    v.onerror = () => reject(new Error('This video format cannot be opened in your browser. Try an MP4 (H.264).'));
+    v.onerror = () => reject(new Error('This browser cannot open this video. On an iPhone: Settings > Camera > Formats > Most Compatible, then film it again. Or pick an MP4 (H.264).'));
     v.src = src;
   });
 }
