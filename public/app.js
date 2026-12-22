@@ -935,7 +935,11 @@ async function start(file) {
         if (n !== undefined) live.textContent = n;
     };
     let again2 = false;
-    let out = await analyzeVideo(video, { onProgress, cap: gentle ? 720 : undefined });
+    // Fast push-ups need more pictures a second (at 10 a second a quick rep is only 6 to 9 frames and some get lost).
+    // Short clips are cheap to look at closely, so they get more.
+    const dur0 = video.duration || 0, slowPhone = isIOSDevice();
+    const fps0 = dur0 <= 25 ? (slowPhone ? 15 : 20) : dur0 <= 50 ? 15 : 10;
+    let out = await analyzeVideo(video, { fps: fps0, onProgress, cap: gentle ? 720 : undefined });
     // Just short of what today needs (or of the quest)? Look again, slower and closer, before saying so.
     const me = state.crew.find((c) => c.name === state.me);
     const need = Math.max(activeQuest?.reps || 0, me && !me.doneToday ? Math.max(0, (me.todayTarget || 0) - (me.todayCount || 0)) : 0);
