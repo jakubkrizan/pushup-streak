@@ -846,6 +846,7 @@ function reportBox(v) {
 const VIDEO_EXT = /\.(mp4|m4v|mov|qt|3gp|3gpp|3g2|webm|mkv|avi|mpe?g|mts|m2ts|ts|hevc|h265)$/i;
 const VIDEO_ACCEPT = 'video/*,.mov,.mp4,.m4v,.qt,.3gp,.3g2,.webm,.mkv,.avi,.mpg,.mpeg,.hevc';
 const isVideoFile = (f) => /^video\//i.test(f.type || '') || (!/^image\//i.test(f.type || '') && VIDEO_EXT.test(f.name || ''));
+const isIOSDevice = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isPhotoFile = (f) => /^image\//i.test(f.type || '') || /\.(heic|heif|jpe?g|png|gif|webp|dng)$/i.test(f.name || '');
 // the mime to upload with, guessed from the name when the phone left the type empty
 const MIME_BY_EXT = { mov: 'video/quicktime', qt: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo', '3gp': 'video/3gpp', '3gpp': 'video/3gpp', '3g2': 'video/3gpp2', mpg: 'video/mpeg', mpeg: 'video/mpeg', hevc: 'video/quicktime', h265: 'video/quicktime', mts: 'video/mp2t', m2ts: 'video/mp2t', ts: 'video/mp2t' };
@@ -853,6 +854,11 @@ const guessMime = (f) => (/^video\//i.test(f.type || '') ? f.type : MIME_BY_EXT[
 // formats that many browsers and PCs cannot play: worth converting to a small MP4 before sending
 const needsConvert = (f) => (!!f.type && !/^video\/(mp4|webm)$/i.test(f.type)) || /\.(mov|qt|hevc|h265|3gp|3gpp|3g2|mkv|avi|mpe?g|m4v)$/i.test(f.name || '');
 function renderUploader() {
+  // The last video made this page die (usually an iPhone out of memory)? Say so, and be gentler from now on.
+  try {
+    const busy = Number(localStorage.getItem('om.busy') || 0);
+    if (busy) { localStorage.removeItem('om.busy'); if (Date.now() - busy < 15 * 60000) { localStorage.setItem('om.gentle', '1'); setTimeout(() => toast('The last video was too heavy for this phone and the page restarted. It will now shrink the video first and use less memory. Pick it again.', 'memory'), 400); } }
+  } catch { /* private mode */ }
   const box = document.getElementById('uploader');
   const gallery = h('input', { type: 'file', accept: VIDEO_ACCEPT, style: 'display:none' });
   const camera = h('input', { type: 'file', accept: VIDEO_ACCEPT, capture: 'environment', style: 'display:none' }); // opens the phone camera
@@ -877,12 +883,24 @@ async function start(file) {
   if (file.size > 600 * 1024 * 1024) return toast('Video is over 600 MB. Please trim it first.', 'error');
   analysis = null;
   const letGo = await keepAwake();
-  const url = URL.createObjectURL(file);
+  // If the page dies in the middle (an iPhone running out of memory on a big video), the next visit knows and uses a gentler way.
+  const gentle = localStorage.getItem('om.gentle') === '1';
+  try { localStorage.setItem('om.busy', String(Date.now())); } catch { /* private mode */ }
+  let pre = null; // a small copy made first (the phone then works on a small video, not a huge 4K one)
+  let url = URL.createObjectURL(file);
   const status = h('div', { class: 'mute', style: 'margin-top:12px' }, 'Loading the pose network (first time takes a few seconds)...');
   const fill = h('div'); const bar = h('div', { class: 'bar' }, fill);
   work.replaceChildren(status, bar);
   try {
     await loadModel((t) => (status.textContent = t));
+    if (isIOSDevice() && (file.size > 15 * 1048576 || gentle) && canShrinkFast()) {
+      status.textContent = 'Making the video smaller first, so your phone can handle it...';
+      try {
+        const small = await Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => { fill.style.width = p * 100 + '%'; status.textContent = `Making the video smaller first... ${Math.round(p * 100)}%`; } }), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 120000))]);
+        if (small && small.size > 20000) { pre = small; URL.revokeObjectURL(url); url = URL.createObjectURL(small); }
+      } catch (e) { console.warn('pre-shrink failed, using the original', e); }
+      fill.style.width = '0%';
+    }
     const video = await loadVideo(url);
     const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, canvas); // the picture and the skeleton are drawn together, so they always match
     video.style.display = 'none';
@@ -900,7 +918,7 @@ async function start(file) {
         if (n !== undefined) live.textContent = n;
     };
     let again2 = false;
-    let out = await analyzeVideo(video, { onProgress });
+    let out = await analyzeVideo(video, { onProgress, cap: gentle ? 720 : undefined });
     // Just short of what today needs (or of the quest)? Look again, slower and closer, before saying so.
     const me = state.crew.find((c) => c.name === state.me);
     const need = Math.max(activeQuest?.reps || 0, me && !me.doneToday ? Math.max(0, (me.todayTarget || 0) - (me.todayCount || 0)) : 0);
@@ -918,8 +936,10 @@ async function start(file) {
       if (second.result.confidence !== 'low' && Math.abs(second.result.count - out.result.count) <= 2 && second.result.count > out.result.count) out = second;
     }
     analysis = { file, ...out };
-    showResult(work, url, out, file);
+    try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
+    showResult(work, url, out, file, pre);
   } catch (e) {
+    try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
     work.replaceChildren(h('div', { class: 'err', style: 'margin-top:12px' }, e.message || 'Could not analyse this video.'));
   } finally { letGo(); }
 }
@@ -941,7 +961,7 @@ async function sendWithRetry(send) {
   }
 }
 
-function showResult(work, url, { result, duration }, file) {
+function showResult(work, url, { result, duration }, file, pre = null) {
   const r = result;
   const postBtn = h('button', {}, ic('send', 'sm'), 'Post to friends');
   const redo = h('button', { class: 'ghost', onclick: renderUploader }, 'Choose another');
@@ -976,7 +996,8 @@ function showResult(work, url, { result, duration }, file) {
   if (r.count > 0) setCount(count);
   // Start shrinking at once (a video over 8 MB, or an iPhone .mov): by the time you press Post it is mostly done.
   let prep = null, prepP = 0;
-  if (r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || needsConvert(file))) {
+  if (pre && r.count > 0) prep = Promise.resolve(pre); // already made small before counting
+  else if (r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || needsConvert(file))) {
     prep = Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => (prepP = p) }), new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(60, duration * 2) * 1000))]).catch((e) => { console.warn('fast shrink failed, using the slow way', e); return null; });
   }
   postBtn.onclick = async () => {

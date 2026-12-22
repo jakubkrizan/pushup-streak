@@ -77,15 +77,32 @@ export async function keepAwake() {
   } catch { return () => {}; }
 }
 
+let lastVideo = null;
 export function loadVideo(src) {
   return new Promise((resolve, reject) => {
+    lastVideo?.remove(); // one hidden video at a time
     const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
-    v.onloadeddata = () => resolve(v);
-    v.oncanplay = () => resolve(v); // Safari may skip loadeddata until it has enough to play
-    setTimeout(() => reject(new Error('This video took too long to open. Try a shorter clip or an MP4.')), 30000);
-    v.onerror = () => reject(new Error('This browser cannot open this video. On an iPhone: Settings > Camera > Formats > Most Compatible, then film it again. Or pick an MP4 (H.264).'));
+    v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.preload = 'auto'; v.crossOrigin = 'anonymous';
+    // iPhones do not fetch a video that is not on the page, and they ignore preload: put it on the page, invisible.
+    v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.append(v); lastVideo = v;
+    let done = false;
+    const ok = () => { if (done) return; done = true; clearTimeout(to); resolve(v); };
+    // Safari reads the header (loadedmetadata) but then waits to be told to play before it loads any picture:
+    // a short muted play and pause gets it going.
+    const kick = () => { try { const p = v.play(); p && p.then(() => v.pause()).catch(() => {}); } catch { /* not allowed: seeking still works */ } };
+    v.onloadedmetadata = () => { kick(); };
+    v.onloadeddata = ok;
+    v.oncanplay = ok;
+    // After 45 s: if the header was read, go on anyway (seeking loads the frames), else say what is wrong.
+    const to = setTimeout(() => {
+      if (done) return;
+      if (v.readyState >= 1 && isFinite(v.duration) && v.duration > 0) ok();
+      else { done = true; reject(new Error('This phone could not open the video in time. Close other apps, then try again, or pick the video from Photos again.')); }
+    }, 45000);
+    v.onerror = () => { if (done) return; done = true; clearTimeout(to); reject(new Error('This browser cannot open this video. On an iPhone: Settings > Camera > Formats > Most Compatible, then film it again. Or pick an MP4 (H.264).')); };
     v.src = src;
+    v.load();
   });
 }
 
@@ -100,7 +117,7 @@ export async function analyzeVideo(video, opts = {}) {
   const frames = [];
   // Each frame is copied to a small canvas (the network shrinks it anyway), so the video can already be
   // seeking to the next frame while the network works on this one.
-  const cap = isIOS() ? 960 : 1280; // the phone's CPU path is slower, so a smaller picture there
+  const cap = opts.cap || (isIOS() ? 960 : 1280); // the phone's CPU path is slower, so a smaller picture there
   const sc = Math.min(1, cap / Math.max(video.videoWidth || cap, video.videoHeight || cap));
   const cv = document.createElement('canvas');
   cv.width = Math.max(2, Math.round((video.videoWidth || 640) * sc)); cv.height = Math.max(2, Math.round((video.videoHeight || 640) * sc));
