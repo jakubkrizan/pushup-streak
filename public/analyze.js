@@ -72,7 +72,8 @@ const seek = (video, t) => new Promise((resolve) => {
 // Keep the screen on while the phone works (iPhones stop the work when the screen locks). Returns a function that lets go.
 export async function keepAwake() {
   try {
-    const lock = await navigator.wakeLock?.request('screen');
+    // an iPhone can leave this request pending for ever: never wait more than 1.5 s for it
+    const lock = await Promise.race([navigator.wakeLock?.request('screen'), new Promise((ok) => setTimeout(ok, 1500))]);
     return () => { try { lock?.release(); } catch { /* already released */ } };
   } catch { return () => {}; }
 }

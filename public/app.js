@@ -1,5 +1,6 @@
 import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, keepAwake, DrawingUtils, PoseLandmarker } from './analyze.js';
+const APP_BUILD = '2026-12-22.4'; // shown under the video box, so anyone can tell which version of the page they have
 
 const app = document.getElementById('app');
 
@@ -873,15 +874,19 @@ function renderUploader() {
     activeQuest ? h('div', { class: 'chip qbanner' }, ic('task_alt', 'sm'), h('div', {}, h('b', {}, `Quest: ${activeQuest.name}`), h('div', {}, `${activeQuest.text}. Film at least ${activeQuest.reps} push-ups. You earn ${questPay(activeQuest)} when a friend accepts it.`)), h('button', { class: 'ghost', onclick: () => { activeQuest = null; renderQuests(); renderUploader(); } }, 'Cancel')) : null,
     drop,
     h('div', { class: 'pick' }, h('button', { onclick: () => camera.click() }, ic('photo_camera', 'sm'), 'Record now'), h('button', { class: 'plain', onclick: () => gallery.click() }, ic('photo_library', 'sm'), 'From gallery')),
-    gallery, camera, h('div', { id: 'work' })));
+    gallery, camera, h('div', { id: 'work' }), h('div', { class: 'mute', style: 'margin-top:12px;font-size:12px' }, `Version ${APP_BUILD}`)));
 }
 
+// the very first thing, before anything can go wrong: leave a trace that a video was picked and which version of the page this is
+function sendDiag(sid, stage, ok = true, info = '') { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid, stage, ok, info: `[${APP_BUILD}] ${info}`.slice(0, 900) }) }).catch(() => {}); } catch { /* never block the app */ } }
 async function start(file) {
+  sendDiag('pick', 'picked', true, `${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}`);
   const work = document.getElementById('work');
   if (isPhotoFile(file) && !isVideoFile(file)) return toast('That is a photo, not a video. A Live Photo is a photo too. Record a normal video (Video mode in the camera) and pick that.', 'error');
   if (!isVideoFile(file)) return toast('Please choose a video file (MP4, MOV, M4V, 3GP, WebM or MKV).', 'error');
   if (file.size > 600 * 1024 * 1024) return toast('Video is over 600 MB. Please trim it first.', 'error');
   analysis = null;
+  work.replaceChildren(h('div', { class: 'mute', style: 'margin-top:12px' }, 'Starting...')); // something on screen right away
   const letGo = await keepAwake();
   // If the page dies in the middle (an iPhone running out of memory on a big video), the next visit knows and uses a gentler way.
   const gentle = localStorage.getItem('om.gentle') === '1';
@@ -895,7 +900,7 @@ async function start(file) {
   let stage = 'loading the pose network', phase = status.textContent, last = Date.now();
   const sid = Math.random().toString(36).slice(2, 10);
   const fileInfo = `${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}`;
-  const diag = (stg, ok = true, info = '') => { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid, stage: stg, ok, info: info || fileInfo }) }).catch(() => {}); } catch { /* never block the app */ } };
+  const diag = (stg, ok = true, info = '') => { try { return sendDiag(sid, stg, ok, info); } catch { /* ignore */ } try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid, stage: stg, ok, info: info || fileInfo }) }).catch(() => {}); } catch { /* never block the app */ } };
   diag('start');
   const t0 = Date.now(), note = h('div', { class: 'mute', style: 'margin-top:6px' }, '');
   work.append(note);
