@@ -891,26 +891,39 @@ async function start(file) {
   const status = h('div', { class: 'mute', style: 'margin-top:12px' }, 'Loading the pose network (first time takes a few seconds)...');
   const fill = h('div'); const bar = h('div', { class: 'bar' }, fill);
   work.replaceChildren(status, bar);
+  // Always tell the person what is going on: the step, the progress, and if nothing moves for a while, that it is slow or stuck.
+  let stage = 'loading the pose network', phase = status.textContent, last = Date.now();
+  const t0 = Date.now(), note = h('div', { class: 'mute', style: 'margin-top:6px' }, '');
+  work.append(note);
+  const say = (s, t) => { stage = s; phase = t; last = Date.now(); status.textContent = t; };
+  const watch = setInterval(() => {
+    const quiet = (Date.now() - last) / 1000, total = Math.round((Date.now() - t0) / 1000);
+    note.textContent = quiet > 90 ? `Nothing has moved for ${Math.round(quiet)} s. It looks stuck: close this page and open it again, then pick a shorter video.`
+      : quiet > 12 ? `Still working (${total} s). This phone is slow on this step. Keep the screen on and stay on this page.`
+      : `Working... ${total} s`;
+  }, 1000);
   try {
-    await loadModel((t) => (status.textContent = t));
+    await loadModel((t) => say('loading the pose network', t));
     if (isIOSDevice() && (file.size > 15 * 1048576 || gentle) && canShrinkFast()) {
-      status.textContent = 'Making the video smaller first, so your phone can handle it...';
+      say('making the video smaller', 'Making the video smaller first, so your phone can handle it...');
       try {
-        const small = await Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => { fill.style.width = p * 100 + '%'; status.textContent = `Making the video smaller first... ${Math.round(p * 100)}%`; } }), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 120000))]);
+        const small = await Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => { last = Date.now(); fill.style.width = p * 100 + '%'; status.textContent = `Making the video smaller first... ${Math.round(p * 100)}%`; } }), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 120000))]);
         if (small && small.size > 20000) { pre = small; URL.revokeObjectURL(url); url = URL.createObjectURL(small); }
       } catch (e) { console.warn('pre-shrink failed, using the original', e); }
       fill.style.width = '0%';
     }
+    say('opening the video', 'Opening the video...');
     const video = await loadVideo(url);
     const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, canvas); // the picture and the skeleton are drawn together, so they always match
     video.style.display = 'none';
     video.muted = true; video.controls = false;
     const live = h('div', { class: 'big' }, '0');
-    work.replaceChildren(stage, bar, h('div', { class: 'result' }, live, h('div', { class: 'mute' }, 'push-ups so far')), status);
+    work.replaceChildren(stage, bar, h('div', { class: 'result' }, live, h('div', { class: 'mute' }, 'push-ups so far')), status, note);
     const ctx = canvas.getContext('2d'); const draw = new DrawingUtils(ctx);
     video.pause();
-    status.textContent = 'Watching your video...';
+    say('counting', 'Watching your video...');
     const onProgress = ({ k, total, frame, live: n, image }) => {
+        last = Date.now(); phase = `Watching your video... ${Math.round(((k + 1) / total) * 100)}%`; status.textContent = phase;
         fill.style.width = ((k + 1) / total) * 100 + '%';
         if (canvas.width !== image.width) { canvas.width = image.width; canvas.height = image.height; }
         ctx.drawImage(image, 0, 0);
@@ -923,7 +936,7 @@ async function start(file) {
     const me = state.crew.find((c) => c.name === state.me);
     const need = Math.max(activeQuest?.reps || 0, me && !me.doneToday ? Math.max(0, (me.todayTarget || 0) - (me.todayCount || 0)) : 0);
     if (need && out.result.count > 0 && out.result.count < need && out.result.count >= need - 2 && out.duration <= 120) {
-      status.textContent = 'Close to the target, checking it again more closely...';
+      say('checking again', 'Close to the target, checking it again more closely...');
       const again = await analyzeVideo(video, { fps: 20, onProgress });
       if (again.result.count > out.result.count && again.result.confidence !== 'low') out = again;
       again2 = true;
@@ -931,7 +944,7 @@ async function start(file) {
     // The shoulder-height method (feet up, hidden elbows) is the touchy one: the network's guesses differ a little from run to run, so one rep can slip.
     // Look a second time, closer, and keep the higher count if the two agree within 2 (a miss is more likely than an extra rep).
     if (out.result.method === 'shoulder-height' && out.result.count >= 3 && out.duration <= 90 && !again2) {
-      status.textContent = 'Double-checking the count...';
+      say('double-checking', 'Double-checking the count...');
       const second = await analyzeVideo(video, { fps: 15, onProgress });
       if (second.result.confidence !== 'low' && Math.abs(second.result.count - out.result.count) <= 2 && second.result.count > out.result.count) out = second;
     }
@@ -940,8 +953,11 @@ async function start(file) {
     showResult(work, url, out, file, pre);
   } catch (e) {
     try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
-    work.replaceChildren(h('div', { class: 'err', style: 'margin-top:12px' }, e.message || 'Could not analyse this video.'));
-  } finally { letGo(); }
+    const detail = `Stopped while ${stage}. ${e && e.message ? e.message : String(e)} | ${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}`;
+    work.replaceChildren(h('div', { class: 'err', style: 'margin-top:12px' }, h('b', {}, 'It did not work.'), h('div', {}, `It stopped while ${stage}. ${e && e.message ? e.message : 'Could not analyse this video.'}`)),
+      h('div', { class: 'pick' }, h('button', { onclick: () => start(file) }, ic('refresh', 'sm'), 'Try again'),
+        h('button', { class: 'plain', onclick: () => { try { navigator.clipboard.writeText(detail); toast('Details copied. Send them to the owner.', 'content_copy'); } catch { toast(detail, 'info'); } } }, ic('content_copy', 'sm'), 'Copy details')));
+  } finally { clearInterval(watch); letGo(); }
 }
 
 const CONF_TEXT = {
