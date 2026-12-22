@@ -1,6 +1,6 @@
 import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, keepAwake, DrawingUtils, PoseLandmarker } from './analyze.js';
-const APP_BUILD = '2026-12-22.4'; // shown under the video box, so anyone can tell which version of the page they have
+const APP_BUILD = '2026-12-22.5'; // shown under the video box, so anyone can tell which version of the page they have
 
 const app = document.getElementById('app');
 
@@ -891,6 +891,7 @@ async function start(file) {
   // If the page dies in the middle (an iPhone running out of memory on a big video), the next visit knows and uses a gentler way.
   const gentle = localStorage.getItem('om.gentle') === '1';
   try { localStorage.setItem('om.busy', String(Date.now())); } catch { /* private mode */ }
+  let noFast = false; // set when the fast shrinking gave a bad copy of this video
   let pre = null; // a small copy made first (the phone then works on a small video, not a huge 4K one)
   let url = URL.createObjectURL(file);
   const status = h('div', { class: 'mute', style: 'margin-top:12px' }, 'Loading the pose network (first time takes a few seconds)...');
@@ -922,7 +923,8 @@ async function start(file) {
       fill.style.width = '0%';
     }
     say('opening the video', 'Opening the video...');
-    const video = await loadVideo(url);
+    let video = await loadVideo(url);
+    diag('video opened', true, `${video.videoWidth}x${video.videoHeight}, ${video.duration.toFixed(1)} s, ${pre ? 'small copy ' + (pre.size / 1048576).toFixed(1) + ' MB' : 'original'}`);
     const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, canvas); // the picture and the skeleton are drawn together, so they always match
     video.style.display = 'none';
     video.muted = true; video.controls = false;
@@ -945,6 +947,16 @@ async function start(file) {
     const dur0 = video.duration || 0, slowPhone = isIOSDevice();
     const fps0 = dur0 <= 25 ? (slowPhone ? 15 : 20) : dur0 <= 50 ? 15 : 10;
     let out = await analyzeVideo(video, { fps: fps0, onProgress, cap: gentle ? 720 : undefined });
+    // The small copy found nothing (a phone can store or turn a video differently): look at the original instead,
+    // and then do not use the fast shrinking for this video.
+    if (pre && out.result.count === 0) {
+      diag('small copy counted 0, trying the original', false, `${out.result.confidence} | small ${video.videoWidth}x${video.videoHeight}`);
+      say('counting', 'Looking at the original video instead...');
+      noFast = true; pre = null; URL.revokeObjectURL(url); url = URL.createObjectURL(file);
+      video = await loadVideo(url); video.style.display = 'none'; video.muted = true; video.controls = false; video.pause();
+      diag('original opened', true, `${video.videoWidth}x${video.videoHeight}`);
+      out = await analyzeVideo(video, { fps: fps0, onProgress, cap: 720 });
+    }
     // Just short of what today needs (or of the quest)? Look again, slower and closer, before saying so.
     const me = state.crew.find((c) => c.name === state.me);
     const need = Math.max(activeQuest?.reps || 0, me && !me.doneToday ? Math.max(0, (me.todayTarget || 0) - (me.todayCount || 0)) : 0);
@@ -964,7 +976,7 @@ async function start(file) {
     analysis = { file, ...out };
     try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
     diag('counted', true, `${out.result.count} push-ups, ${out.result.method}, ${out.result.confidence}, ${out.duration.toFixed(0)} s`);
-    showResult(work, url, out, file, pre);
+    showResult(work, url, out, file, pre, noFast);
   } catch (e) {
     try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
     diag('FAILED ' + stage, false, `${e && e.message ? e.message : String(e)} | ${fileInfo}`);
@@ -992,7 +1004,7 @@ async function sendWithRetry(send) {
   }
 }
 
-function showResult(work, url, { result, duration }, file, pre = null) {
+function showResult(work, url, { result, duration }, file, pre = null, noFast = false) {
   const r = result;
   const postBtn = h('button', {}, ic('send', 'sm'), 'Post to friends');
   const redo = h('button', { class: 'ghost', onclick: renderUploader }, 'Choose another');
@@ -1032,7 +1044,7 @@ function showResult(work, url, { result, duration }, file, pre = null) {
   // Start shrinking at once (a video over 8 MB, or an iPhone .mov): by the time you press Post it is mostly done.
   let prep = null, prepP = 0;
   if (pre && r.count > 0) prep = Promise.resolve(pre); // already made small before counting
-  else if (r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || needsConvert(file))) {
+  else if (!noFast && r.count > 0 && canShrinkFast() && (file.size > 8 * 1048576 || needsConvert(file))) {
     prep = Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => (prepP = p) }), new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(60, duration * 2) * 1000))]).catch((e) => { console.warn('fast shrink failed, using the slow way', e); return null; });
   }
   postBtn.onclick = async () => {
