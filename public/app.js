@@ -1,6 +1,6 @@
 import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, keepAwake, DrawingUtils, PoseLandmarker } from './analyze.js';
-const APP_BUILD = '2026-12-22.5'; // shown under the video box, so anyone can tell which version of the page they have
+const APP_BUILD = '2026-12-22.6'; // shown under the video box, so anyone can tell which version of the page they have
 
 const app = document.getElementById('app');
 
@@ -928,6 +928,7 @@ async function start(file) {
     const canvas = h('canvas'); const stage = h('div', { class: 'stage' }, canvas); // the picture and the skeleton are drawn together, so they always match
     video.style.display = 'none';
     video.muted = true; video.controls = false;
+    let liveMax = 0;
     const live = h('div', { class: 'big' }, '0');
     work.replaceChildren(stage, bar, h('div', { class: 'result' }, live, h('div', { class: 'mute' }, 'push-ups so far')), status, note);
     const ctx = canvas.getContext('2d'); const draw = new DrawingUtils(ctx);
@@ -939,7 +940,7 @@ async function start(file) {
         if (canvas.width !== image.width) { canvas.width = image.width; canvas.height = image.height; }
         ctx.drawImage(image, 0, 0);
         if (frame.i) { draw.drawConnectors(frame.i, PoseLandmarker.POSE_CONNECTIONS, { color: '#22d3ee', lineWidth: Math.max(2, image.width / 200) }); draw.drawLandmarks(frame.i, { color: '#fff', radius: Math.max(2, image.width / 330) }); }
-        if (n !== undefined) live.textContent = n;
+        if (n !== undefined) { liveMax = Math.max(liveMax, n); live.textContent = liveMax; } // the number you see never goes down while it watches
     };
     let again2 = false;
     // Fast push-ups need more pictures a second (at 10 a second a quick rep is only 6 to 9 frames and some get lost).

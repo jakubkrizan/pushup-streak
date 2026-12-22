@@ -302,7 +302,10 @@ export function countPushups(frames, options = {}) {
   const E = eRes.reps.length, hG = hRes.reps.length, H = hLoc.reps.length;
   const near = (a, b) => Math.abs(a - b) <= Math.max(1, Math.round(0.15 * Math.max(a, b)));
   // a steady rhythm is what a set of push-ups looks like: the gaps between reps do not vary wildly
-  const gaps = hLoc.reps.slice(1).map((r, k) => r.i - hLoc.reps[k].i);
+  // A pause in the middle (standing up, resting, fixing the camera) is not part of the rhythm: leave the long gaps out.
+  const allGaps = hLoc.reps.slice(1).map((r, k) => r.i - hLoc.reps[k].i);
+  const medGap = median(allGaps);
+  const gaps = allGaps.filter((g) => g <= Math.max(3 * medGap, 4 * o.gridFps));
   const gm = gaps.reduce((a, b) => a + b, 0) / (gaps.length || 1);
   const cv = gaps.length ? Math.sqrt(gaps.reduce((a, g) => a + (g - gm) ** 2, 0) / gaps.length) / gm : 9;
 
