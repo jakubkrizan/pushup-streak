@@ -257,7 +257,13 @@ function countFrontView(frames, o) {
     return -(((i[LM.LS].y + i[LM.RS].y) / 2 + i[0].y) / 2); // head and shoulders, image height
   });
   const grid = smooth(toGrid(frames, raw, o.gridFps, o.maxGapSec), 5);
-  const res = detectReps(grid, o.gridFps, { minRange: 0.2, maxBottom: null, minGapSec: 0.5, minAmpFrac: o.minAmpFrac });
+  let res = detectReps(grid, o.gridFps, { minRange: 0.2, maxBottom: null, minGapSec: 0.5, minAmpFrac: o.minAmpFrac });
+  // Standing up at the start or the end (getting into position, getting up after the set) stretches the thresholds of the
+  // whole video so that the push-ups in between look too small. Thresholds from the seconds around each rep do not have that problem.
+  const loc = detectRepsLocal(grid, o.gridFps, { minRange: 0.15, minGapSec: 0.5, minAmpFrac: o.minAmpFrac });
+  // The whole-video thresholds stay the default (they are steady on a clean set); the local ones take over when those found
+  // (almost) nothing or far fewer reps.
+  if (loc.reps.length >= 2 && (res.reps.length < 2 || loc.reps.length >= 1.5 * res.reps.length)) res = { ...loc, range: loc.range };
   return { res, grid };
 }
 

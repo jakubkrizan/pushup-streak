@@ -170,6 +170,13 @@ const front = countPushups(fx.frames.map((f) => ({ t: f.t, i: ex(f.i), w: ex(f.w
 const frontOk = front.count === 10;
 if (!frontOk) fails.push(`real front-view video: got ${front.count} (${front.method}, ${front.confidence}), true count is 10`);
 
+// a real video from a friend's iPhone: camera on the floor in front, fast reps, standing up at the start and the end.
+// The standing frames used to stretch the thresholds so that nothing counted (0). About 12 reps (each bottom checked by eye).
+const fs12 = JSON.parse(readFileSync(new URL('./fixtures/front-view-stand-12.json', import.meta.url), 'utf8'));
+const front12 = countPushups(fs12.frames.map((f) => ({ t: f.t, i: ex(f.i), w: ex(f.w) })));
+const front12Ok = front12.count === 12;
+if (!front12Ok) fails.push(`real front video with standing up: got ${front12.count} (${front12.method}, ${front12.confidence}), 12 reps are on the video`);
+
 // a real video: 20 feet-up push-ups from a low side angle, one arm hidden. Must count 20 and be sure enough for a quest
 const fu = JSON.parse(readFileSync(new URL('./fixtures/feet-up-20.json', import.meta.url), 'utf8'));
 const feetUp = countPushups(fu.frames.map((f) => ({ t: f.t, i: ex(f.i), w: ex(f.w) })));

@@ -1,6 +1,6 @@
 import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, keepAwake, DrawingUtils, PoseLandmarker } from './analyze.js';
-const APP_BUILD = '2026-12-22.8'; // shown under the video box, so anyone can tell which version of the page they have
+const APP_BUILD = '2026-12-22.9'; // shown under the video box, so anyone can tell which version of the page they have
 
 const app = document.getElementById('app');
 
