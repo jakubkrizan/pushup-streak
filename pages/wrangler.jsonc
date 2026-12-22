@@ -3,7 +3,7 @@
   "name": "onemore",
   "pages_build_output_dir": "../pages-dist",
   "compatibility_date": "2026-01-01",
-  "vars": { "OPEN_SIGNUP": "1" },
+  "vars": { "OPEN_SIGNUP": "1", "VAPID_PUBLIC": "BKHsBEvf85ArfRd4Uo5nWziiQM8zgQWKwzYw3u0cTz7JTUG4TS9OIUsDZOG3Zg5eQwqgR_tkDXdwn0zZiPhh9gQ" },
   "d1_databases": [{ "binding": "DB", "database_name": "pushup-streak-db", "database_id": "c06abfd9-c37b-48ba-9fb4-7953a967b3dc" }],
   "kv_namespaces": [{ "binding": "VIDEOS", "id": "585ffeabe9484e2d9e8d2e0bbe43fe9a" }]
 }

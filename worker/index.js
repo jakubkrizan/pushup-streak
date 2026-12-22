@@ -7,6 +7,7 @@ import { dayOffPrice, EXTRA_DARES, MAX_EXTRA_PER_DAY, CHALLENGES, dareReward, qu
 import { rollPrize, PRIZES, TITLES, TITLE_INFO, TITLE_DUPLICATE_GEMS, PASS_EXCESS_GEMS, CHEST_COST, MAX_PASSES } from '../rewards.js';
 import { ACHIEVEMENTS, ACH_UNIT } from '../achievements.js';
 import { judgeReport } from '../judge.js';
+import { notifyUsers, okEndpoint } from './push.js';
 
 const MAX_BYTES = 24 * 1024 * 1024; // KV values are capped at 25 MiB; one request carries at most this much
 // Bigger videos (an iPhone clip is often 30-100 MB) are sent in parts of PART_BYTES and kept as several KV values.
@@ -84,6 +85,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS dares (id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, extra INTEGER NOT NULL DEFAULT 0, challenge TEXT, cost INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', video_id INTEGER, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS claimed (user_id INTEGER NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (user_id, d))`,
   `CREATE TABLE IF NOT EXISTS titles (user_id INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY (user_id, title))`,
+  `CREATE TABLE IF NOT EXISTS push_subs (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS diag (id INTEGER PRIMARY KEY, created INTEGER NOT NULL, user_id INTEGER, sid TEXT, stage TEXT, ok INTEGER NOT NULL DEFAULT 1, info TEXT)`,
   `CREATE TABLE IF NOT EXISTS crown_paid (crew_id INTEGER NOT NULL, week INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (crew_id, week))`,
   `CREATE TABLE IF NOT EXISTS crown_used (crew_id INTEGER NOT NULL, week INTEGER NOT NULL, user_id INTEGER NOT NULL, to_id INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (crew_id, week))`,
@@ -498,6 +500,31 @@ export default {
       const user = await authUser(req, db);
       if (!user) return fail(401, 'Please log in.');
 
+      // Phone and desktop notifications ("video to review"): the browser gives us an address to call, we keep it for this person.
+      if (m === 'GET' && p === '/api/push/key') return json({ key: env.VAPID_PUBLIC && env.VAPID_PRIVATE ? env.VAPID_PUBLIC : null });
+      if (m === 'POST' && p === '/api/push/subscribe') {
+        const b = await bodyJson(req);
+        const endpoint = String(b.endpoint || ''), p256dh = String(b.keys?.p256dh || ''), authKey = String(b.keys?.auth || '');
+        if (!okEndpoint(endpoint) || endpoint.length > 600 || !p256dh || p256dh.length > 120 || !authKey || authKey.length > 40) return fail(400, 'This browser sent a notification address the app cannot use.');
+        const mine = await all(db, 'SELECT id FROM push_subs WHERE user_id=? AND endpoint<>? ORDER BY id', user.id, endpoint);
+        for (const old of mine.slice(0, Math.max(0, mine.length - 4))) await run(db, 'DELETE FROM push_subs WHERE id=?', old.id); // at most 5 devices a person
+        await run(db, 'INSERT INTO push_subs(user_id,endpoint,p256dh,auth,created) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth', user.id, endpoint, p256dh, authKey, Date.now());
+        return json({ ok: true });
+      }
+      if (m === 'POST' && p === '/api/push/unsubscribe') {
+        const b = await bodyJson(req);
+        await run(db, 'DELETE FROM push_subs WHERE user_id=? AND endpoint=?', user.id, String(b.endpoint || ''));
+        return json({ ok: true });
+      }
+
+      // When the app counts 0 on a video, it sends the skeleton points (no pictures) so the counter can be fixed on the real numbers. Kept 3 days.
+      if (m === 'POST' && p === '/api/diag/frames') {
+        const text = await req.text();
+        if (text.length > 4_000_000) return fail(400, 'too big');
+        await env.VIDEOS.put('dbg:' + user.id + ':' + Date.now(), text, { expirationTtl: 3 * 86400 });
+        return json({ ok: true, bytes: text.length });
+      }
+
       // Steps and failures of an upload, sent by the app itself, so a page that died on someone's phone still leaves a trail.
       if (m === 'POST' && p === '/api/diag') {
         const b = await bodyJson(req);
@@ -701,6 +728,8 @@ export default {
         // gems for quests and video dares are paid when the report window closes; alone, there is no window
         if (!(hasFriends && count > 0)) await completeVideoDares(db, env, r.meta.last_row_id);
         const { streak, keyEarned, bonusKeys, unlocked } = await settle(db, env, user.id, day);
+        // tell every friend (and so everyone in the groups) that there is a video to look at
+        if (hasFriends && count > 0 && stored) ctx.waitUntil((async () => notifyUsers(db, env, await friendIds(db, user.id), { title: 'Video to review', body: `${user.name} posted ${count} push-up${count === 1 ? '' : 's'}. Take a look and accept it.`, tag: 'review-' + r.meta.last_row_id, url: '/' }))().catch(() => {}));
         return json({ ok: true, id: r.meta.last_row_id, status, streak, keyEarned, bonusKeys, unlocked });
       }
 

@@ -1,6 +1,6 @@
 import { shrinkVideo, canShrink, shrinkFast, canShrinkFast } from './shrink.js';
 import { loadModel, loadVideo, analyzeVideo, keepAwake, DrawingUtils, PoseLandmarker } from './analyze.js';
-const APP_BUILD = '2026-12-22.6'; // shown under the video box, so anyone can tell which version of the page they have
+const APP_BUILD = '2026-12-22.8'; // shown under the video box, so anyone can tell which version of the page they have
 
 const app = document.getElementById('app');
 
@@ -71,6 +71,52 @@ function ago(ms) {
 }
 
 // dark / light switch. Dark is the default; the choice is remembered.
+// ---------- notifications: "video to review" on the phone, even when the app is closed ----------
+const isIOSDev = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const keyBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), (c) => c.charCodeAt(0));
+async function pushSub() { try { if (!pushSupported()) return null; const reg = await navigator.serviceWorker.getRegistration('/'); return reg ? await reg.pushManager.getSubscription() : null; } catch { return null; } }
+const IOS_HOME_HINT = 'On an iPhone: tap the Share button, choose Add to Home Screen, then open One More from your Home Screen and turn notifications on there. Apple only allows notifications for apps on the Home Screen.';
+async function turnOnPush() {
+  if (isIOSDev() && !isStandalone()) { toast(IOS_HOME_HINT, 'ios_share'); return false; }
+  if (!pushSupported()) { toast('This browser cannot show notifications.', 'notifications_off'); return false; }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('Notifications are blocked. Allow them for this site in your browser or phone settings.', 'notifications_off'); return false; }
+    const { key } = await api('/api/push/key');
+    if (!key) { toast('Notifications are not switched on for this app yet.', 'notifications_off'); return false; }
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }));
+    await post('/api/push/subscribe', sub.toJSON());
+    toast('Notifications are on. You get a message when a friend posts a video to review.', 'notifications_active');
+    return true;
+  } catch (e) { toast('Could not turn notifications on: ' + (e.message || e), 'error'); return false; }
+}
+async function turnOffPush() {
+  try { const s = await pushSub(); if (s) { await post('/api/push/unsubscribe', { endpoint: s.endpoint }); await s.unsubscribe(); } } catch { /* already gone */ }
+  toast('Notifications are off.', 'notifications_off');
+}
+function notifyButton() {
+  const b = h('button', { class: 'ghost icon', title: 'Notifications when a friend posts a video', 'aria-label': 'Notifications' }, ic('notifications', 'sm'));
+  const paint = async () => { const on = !!(await pushSub()) && typeof Notification !== 'undefined' && Notification.permission === 'granted'; b.replaceChildren(ic(on ? 'notifications_active' : 'notifications', 'sm')); b.dataset.on = on ? '1' : ''; renderNotify(); };
+  b.onclick = async () => { if (b.dataset.on) await turnOffPush(); else await turnOnPush(); paint(); };
+  paint();
+  return b;
+}
+// a short card on the home page until they are switched on (or they say no thanks)
+async function renderNotify() {
+  const box = document.getElementById('notify'); if (!box) return;
+  let hidden = false; try { hidden = localStorage.getItem('om.notifyNo') === '1'; } catch { /* private mode */ }
+  const on = !!(await pushSub()) && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  if (on || hidden || (!pushSupported() && !isIOSDev())) return box.replaceChildren();
+  box.replaceChildren(h('div', { class: 'card', style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap' }, ic('notifications_active'),
+    h('div', { style: 'flex:1;min-width:200px' }, h('b', {}, 'Get a message when a friend posts'), h('div', { class: 'mute' }, isIOSDev() && !isStandalone() ? 'Add One More to your Home Screen first (Share, Add to Home Screen). Then turn notifications on from there.' : 'So you can review their video quickly, even when the app is closed.')),
+    h('button', { onclick: async () => { if (await turnOnPush()) renderNotify(); } }, 'Turn on'),
+    h('button', { class: 'ghost', onclick: () => { try { localStorage.setItem('om.notifyNo', '1'); } catch { /* private mode */ } box.replaceChildren(); } }, 'No thanks')));
+}
+
 function themeButton() {
   const light = () => document.documentElement.dataset.theme === 'light';
   const b = h('button', { class: 'ghost icon', title: 'Switch between dark and light', 'aria-label': 'Switch between dark and light' }, ic(light() ? 'dark_mode' : 'light_mode', 'sm'));
@@ -205,6 +251,9 @@ async function boot() {
   await refresh(true);
 }
 
+// back from a notification (or any other app): look for new videos to review
+let lastLook = Date.now();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state && state.me && Date.now() - lastLook > 15000) { lastLook = Date.now(); refresh().catch(() => {}); } });
 async function refresh(first) {
   state = await api('/api/state?today=' + localDay());
   if (first) renderShell();
@@ -248,11 +297,11 @@ function dd(options, init, mode) {
 function renderShell() {
   app.replaceChildren(
     h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: '/icon.svg', class: 'logo', alt: '' }), 'One More'),
-      h('div', { class: 'row' }, h('button', { class: 'ghost', title: 'Change your name (once a day)', onclick: renameMe }, state.me, ic('edit', 'sm')), themeButton(),
+      h('div', { class: 'row' }, h('button', { class: 'ghost', title: 'Change your name (once a day)', onclick: renameMe }, state.me, ic('edit', 'sm')), notifyButton(), themeButton(),
         h('button', { class: 'ghost icon', title: 'Log out', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', { method: 'POST' }); showAuth(); } }, ic('logout', 'sm')))),
     h('div', { class: 'shell' }, sideMenu(),
       h('main', { class: 'views' },
-        h('section', { 'data-view': 'home' }, h('div', { id: 'today' }), h('div', { id: 'wallet', class: 'wallet' }), h('div', { id: 'review' }),
+        h('section', { 'data-view': 'home' }, h('div', { id: 'today' }), h('div', { id: 'wallet', class: 'wallet' }), h('div', { id: 'notify' }), h('div', { id: 'review' }),
           h('h2', {}, 'Post today\'s push-ups'), h('div', { id: 'uploader' })),
         h('section', { 'data-view': 'quests' }, h('div', { id: 'quests' })),
         h('section', { 'data-view': 'friends' },
@@ -976,6 +1025,11 @@ async function start(file) {
     }
     analysis = { file, ...out };
     try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
+    if (out.result.count === 0 && out.result.confidence !== 'no-person') {
+      // nothing counted although a person was seen: send the skeleton points (numbers only, no pictures) so this can be fixed
+      const r3 = (a) => (a ? a.map((p) => [Math.round(p.x * 1000) / 1000, Math.round(p.y * 1000) / 1000, Math.round(p.z * 1000) / 1000, Math.round((p.visibility ?? 0) * 100) / 100]) : null);
+      try { fetch('/api/diag/frames', { method: 'POST', credentials: 'same-origin', keepalive: false, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid, build: APP_BUILD, fileInfo, result: { method: out.result.method, confidence: out.result.confidence, detected: out.result.detectedFrames, total: out.result.totalFrames }, frames: out.frames ? out.frames.map((f) => ({ t: Math.round(f.t * 1000) / 1000, i: r3(f.i), w: r3(f.w) })) : [] }) }).catch(() => {}); } catch { /* never block */ }
+    }
     diag('counted', true, `${out.result.count} push-ups, ${out.result.method}, ${out.result.confidence}, ${out.duration.toFixed(0)} s`);
     showResult(work, url, out, file, pre, noFast);
   } catch (e) {
