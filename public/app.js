@@ -893,9 +893,13 @@ async function start(file) {
   work.replaceChildren(status, bar);
   // Always tell the person what is going on: the step, the progress, and if nothing moves for a while, that it is slow or stuck.
   let stage = 'loading the pose network', phase = status.textContent, last = Date.now();
+  const sid = Math.random().toString(36).slice(2, 10);
+  const fileInfo = `${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}`;
+  const diag = (stg, ok = true, info = '') => { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid, stage: stg, ok, info: info || fileInfo }) }).catch(() => {}); } catch { /* never block the app */ } };
+  diag('start');
   const t0 = Date.now(), note = h('div', { class: 'mute', style: 'margin-top:6px' }, '');
   work.append(note);
-  const say = (s, t) => { stage = s; phase = t; last = Date.now(); status.textContent = t; };
+  const say = (s, t) => { stage = s; phase = t; last = Date.now(); status.textContent = t; diag(s, true, s === 'counting' ? fileInfo : ''); };
   const watch = setInterval(() => {
     const quiet = (Date.now() - last) / 1000, total = Math.round((Date.now() - t0) / 1000);
     note.textContent = quiet > 90 ? `Nothing has moved for ${Math.round(quiet)} s. It looks stuck: close this page and open it again, then pick a shorter video.`
@@ -950,9 +954,11 @@ async function start(file) {
     }
     analysis = { file, ...out };
     try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
+    diag('counted', true, `${out.result.count} push-ups, ${out.result.method}, ${out.result.confidence}, ${out.duration.toFixed(0)} s`);
     showResult(work, url, out, file, pre);
   } catch (e) {
     try { localStorage.removeItem('om.busy'); } catch { /* private mode */ }
+    diag('FAILED ' + stage, false, `${e && e.message ? e.message : String(e)} | ${fileInfo}`);
     const detail = `Stopped while ${stage}. ${e && e.message ? e.message : String(e)} | ${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}`;
     work.replaceChildren(h('div', { class: 'err', style: 'margin-top:12px' }, h('b', {}, 'It did not work.'), h('div', {}, `It stopped while ${stage}. ${e && e.message ? e.message : 'Could not analyse this video.'}`)),
       h('div', { class: 'pick' }, h('button', { onclick: () => start(file) }, ic('refresh', 'sm'), 'Try again'),
@@ -1078,7 +1084,7 @@ function showResult(work, url, { result, duration }, file, pre = null) {
       else if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key${body.bonusKeys ? ` and ${body.bonusKeys} bonus` : ''}. Tomorrow: ${st.streak + 1} push-ups.`, 'key');
       else toast(st.doneToday ? `Posted. Day ${st.streak} done.` : `Posted. ${st.todayTarget - st.todayCount} more today to keep the streak.`, 'check_circle');
       activeQuest = null; renderUploader(); refresh();
-    } catch (e) { toast(e.message, 'error'); postBtn.disabled = false; postBtn.replaceChildren(ic('send', 'sm'), 'Post to friends'); }
+    } catch (e) { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: 'post', stage: 'FAILED posting', ok: false, info: `${e && e.message} | ${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}` }) }).catch(() => {}); } catch { /* ignore */ } toast(e.message, 'error'); postBtn.disabled = false; postBtn.replaceChildren(ic('send', 'sm'), 'Post to friends'); }
     finally { letGo(); }
   };
 }

@@ -84,6 +84,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS dares (id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, extra INTEGER NOT NULL DEFAULT 0, challenge TEXT, cost INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', video_id INTEGER, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS claimed (user_id INTEGER NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (user_id, d))`,
   `CREATE TABLE IF NOT EXISTS titles (user_id INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY (user_id, title))`,
+  `CREATE TABLE IF NOT EXISTS diag (id INTEGER PRIMARY KEY, created INTEGER NOT NULL, user_id INTEGER, sid TEXT, stage TEXT, ok INTEGER NOT NULL DEFAULT 1, info TEXT)`,
   `CREATE TABLE IF NOT EXISTS crown_paid (crew_id INTEGER NOT NULL, week INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (crew_id, week))`,
   `CREATE TABLE IF NOT EXISTS crown_used (crew_id INTEGER NOT NULL, week INTEGER NOT NULL, user_id INTEGER NOT NULL, to_id INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (crew_id, week))`,
   `CREATE TABLE IF NOT EXISTS powers (user_id INTEGER NOT NULL, day TEXT NOT NULL, title TEXT NOT NULL, paid INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day))`,
@@ -496,6 +497,14 @@ export default {
       }
       const user = await authUser(req, db);
       if (!user) return fail(401, 'Please log in.');
+
+      // Steps and failures of an upload, sent by the app itself, so a page that died on someone's phone still leaves a trail.
+      if (m === 'POST' && p === '/api/diag') {
+        const b = await bodyJson(req);
+        await run(db, 'INSERT INTO diag(created,user_id,sid,stage,ok,info) VALUES(?,?,?,?,?,?)', Date.now(), user.id, String(b.sid || '').slice(0, 24), String(b.stage || '').slice(0, 60), b.ok === false ? 0 : 1, String(b.info || '').slice(0, 900));
+        await run(db, 'DELETE FROM diag WHERE id <= (SELECT MAX(id) FROM diag) - 600');
+        return json({ ok: true });
+      }
 
       if (m === 'POST' && p === '/api/invites') {
         const crewId = Number((await bodyJson(req)).crew_id) || null;
