@@ -992,6 +992,9 @@ function showResult(work, url, { result, duration }, file, pre = null) {
   const postBtn = h('button', {}, ic('send', 'sm'), 'Post to friends');
   const redo = h('button', { class: 'ghost', onclick: renderUploader }, 'Choose another');
   const preview = h('video', { src: url, controls: true, playsinline: true, style: 'width:100%;max-height:50vh;background:#000;border-radius:8px;margin-top:12px' });
+  const postErr = h('div', { class: 'err', style: 'margin-top:10px;display:none' });
+  const prevNote = h('div', { class: 'mute', style: 'margin-top:8px;display:none' }, 'This phone cannot show a preview of this video. That is fine: the count is done and the video can still be posted.');
+  preview.addEventListener('error', () => { preview.style.display = 'none'; prevNote.style.display = ''; });
   const graph = h('canvas', { class: 'graph' });
   const conf = h('div', { class: 'conf ' + (r.confidence === 'none' ? 'none' : r.confidence) }, CONF_TEXT[r.confidence] || '');
   const notes = [];
@@ -1015,8 +1018,9 @@ function showResult(work, url, { result, duration }, file, pre = null) {
   work.replaceChildren(
     h('div', { class: 'result' }, bigNum, h('div', {}, h('div', {}, 'push-ups counted'), conf, r.count > 0 ? h('div', { class: 'row', style: 'margin-top:6px' }, minus, plus, h('span', { class: 'mute' }, 'Too many? Lower it.')) : null),
       h('div', { style: 'margin-left:auto' }, h('div', { class: 'row' }, redo, postBtn))),
+    postErr,
     h('div', { class: 'mute', style: 'margin-top:8px' }, notes.join(' ')),
-    graph, preview);
+    graph, preview, prevNote);
   requestAnimationFrame(() => drawGraph(graph, r));
   postBtn.disabled = r.count === 0;
   if (r.count > 0) setCount(count);
@@ -1027,8 +1031,10 @@ function showResult(work, url, { result, duration }, file, pre = null) {
     prep = Promise.race([shrinkFast(file, { maxBytes: (state.maxMB || 300) * 1048576, onProgress: (p) => (prepP = p) }), new Promise((_, no) => setTimeout(() => no(new Error('Shrinking took too long.')), Math.max(60, duration * 2) * 1000))]).catch((e) => { console.warn('fast shrink failed, using the slow way', e); return null; });
   }
   postBtn.onclick = async () => {
-    postBtn.disabled = true; postBtn.textContent = 'Uploading...';
+    postBtn.disabled = true; postBtn.textContent = 'Uploading...'; postErr.style.display = 'none';
     const letGo = await keepAwake();
+    const trail = (st, ok = true, info = '') => { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: 'post', stage: st, ok, info: info || `${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'}` }) }).catch(() => {}); } catch { /* ignore */ } };
+    trail('post pressed');
     try {
       const maxBytes = (state.maxMB || 300) * 1048576; // one request
       const partBytes = (state.partMB || 0) * 1048576; // the server takes bigger videos in parts of this size
@@ -1080,15 +1086,20 @@ function showResult(work, url, { result, duration }, file, pre = null) {
         res = await sendWithRetry(() => fetch('/api/videos?' + q, { method: 'POST', credentials: 'same-origin' }));
       }
       const body = await readJson(res);
+      trail('server answered ' + res.status, res.ok, `${res.status} ${(body.error || '').slice(0, 200)} | ${payload.size} bytes sent as ${type}`);
       { const secs = (performance.now() - up0) / 1000; if (secs > 6 && payload.size / secs < 150000) { netw.upSlow = true; netw.times.push(secs * 1000); netBar(); toast('That upload was slow. Your Wi-Fi or signal is weak.', 'network_check'); } }
       if (!res.ok) throw new Error(body.error || `Upload failed (${res.status}).`);
-      localPut(body.id, payload); // your own copy stays on this device (the smaller one if it was shrunk; the original is still in your gallery)
       const st = body.streak;
+      // The server has the video now. From here on nothing may show as a failed upload.
+      try {
+      localPut(body.id, payload); // your own copy stays on this device (the smaller one if it was shrunk; the original is still in your gallery)
       if (body.status === 'pending') toast('Posted. It counts once it is accepted.', 'hourglass_top');
       else if (body.keyEarned) toast(`Day ${st.streak} done. You earned a key${body.bonusKeys ? ` and ${body.bonusKeys} bonus` : ''}. Tomorrow: ${st.streak + 1} push-ups.`, 'key');
       else toast(st.doneToday ? `Posted. Day ${st.streak} done.` : `Posted. ${st.todayTarget - st.todayCount} more today to keep the streak.`, 'check_circle');
-      activeQuest = null; renderUploader(); refresh();
-    } catch (e) { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: 'post', stage: 'FAILED posting', ok: false, info: `${e && e.message} | ${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}` }) }).catch(() => {}); } catch { /* ignore */ } toast(e.message, 'error'); postBtn.disabled = false; postBtn.replaceChildren(ic('send', 'sm'), 'Post to friends'); }
+      } catch (e2) { console.warn('after-post step failed', e2); toast('Posted.', 'check_circle'); }
+      activeQuest = null; try { renderUploader(); } catch { /* ignore */ } try { refresh(); } catch { /* ignore */ }
+      return;
+    } catch (e) { try { fetch('/api/diag', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid: 'post', stage: 'FAILED posting', ok: false, info: `${e && e.message} | ${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}` }) }).catch(() => {}); } catch { /* ignore */ } const why = (e && e.message) || 'Something went wrong.'; postErr.replaceChildren(h('b', {}, 'It was not posted. '), why, h('div', { class: 'mute', style: 'margin-top:6px' }, 'Nothing is lost: press Post again. If it keeps failing, copy the details and send them to the owner.'), h('button', { class: 'plain', style: 'margin-top:8px', onclick: () => { const d = `${why} | ${file.name || 'video'}, ${(file.size / 1048576).toFixed(1)} MB, ${file.type || 'no type'} | ${navigator.userAgent}`; try { navigator.clipboard.writeText(d); toast('Details copied.', 'content_copy'); } catch { toast(d, 'info'); } } }, ic('content_copy', 'sm'), 'Copy details')); postErr.style.display = ''; toast(why, 'error'); postBtn.disabled = false; postBtn.replaceChildren(ic('send', 'sm'), 'Post to friends'); }
     finally { letGo(); }
   };
 }
